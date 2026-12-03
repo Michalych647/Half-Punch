@@ -2,6 +2,46 @@ if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
 
+if game.PlaceId ~= 73547227876007 then
+    game:GetService("TeleportService"):Teleport(73547227876007, game:GetService("Players").LocalPlayer)
+end
+
+local requiredApi = {
+	{ "getgenv", getgenv },
+	{ "hookmetamethod", hookmetamethod },
+	{ "getnamecallmethod", getnamecallmethod },
+	{ "newcclosure", newcclosure },
+	{ "loadstring", loadstring },
+	{ "setreadonly", setreadonly },
+	{ "writefile", writefile },
+	{ "readfile", readfile },
+	{ "isfile", isfile },
+	{ "delfile", delfile },
+	{ "makefolder", makefolder },
+	{ "isfolder", isfolder },
+	{ "getcustomasset", getcustomasset },
+}
+
+local missingApi = {}
+for _, item in requiredApi do
+	if type(item[2]) ~= "function" then
+		table.insert(missingApi, item[1])
+	end
+end
+
+local okHttp, httpGet = pcall(function()
+	return game.HttpGet
+end)
+if not okHttp or type(httpGet) ~= "function" then
+	table.insert(missingApi, "game.HttpGet")
+end
+
+if #missingApi > 0 then
+	print("You're executor is too weak")
+	print("Missing: " .. table.concat(missingApi, ", "))
+	return
+end
+
 local env = getgenv()
 if env.MichalychHubLoaded then
 	return
@@ -13,6 +53,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
+local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
 
@@ -42,21 +83,15 @@ if controller then
 	pcall(setreadonly, controller, false)
 end
 
-local HIT_MULT = 6
-local SLAM_MULT = 6
-local BOOST = 6
-local ARM_BOOST = 3
-local LIGHT_BOOST = 8
 local FAST_MOVE = 1e6
 local FAST_GETUP = 1e4
 local TILT_LIMIT = 0.97
 local GAIN = 12
 local MAX_SPEED = 14
 local DRAG_THRESHOLD = 10
-local LIGHT_FORCE_G = 80
-local LIGHT_MIN_VELOCITY = 120
-local LIGHT_RESPONSIVENESS = 200
-local LIGHT_LIFT_BOOST = 2
+local CONFIG_FOLDER = "Half Punch Hub"
+local CONFIG_FILE = CONFIG_FOLDER .. "/Config.json"
+local CREDITS_USER_ID = 9398837022
 
 local state = {
 	stamina = false,
@@ -64,17 +99,50 @@ local state = {
 	unbreakable = false,
 	antiRagdoll = false,
 	noKnockback = false,
-	deadly = false,
 	grabCooldown = false,
 	foreverGrab = false,
-	titan = false,
-	light = false,
 	upgrades = false,
 	autoRespawn = false,
 	noInertia = false,
 	noSlowdown = false,
 	getUp = false,
 	wallJump = false,
+}
+
+local tune = {
+	hit = 1,
+	slam = 1,
+	armG = 1,
+	liftStrength = 1,
+	maxStrength = 1,
+	fighterVel = 1,
+	carryVel = 1,
+	riseSpeed = 1,
+	lead = 1,
+	slamWindow = 1,
+	armForce = 1,
+	armVel = 1,
+	grabUpgrade = 1,
+	grabStrength = 0,
+	oneHand = 0,
+	handForce = 0,
+	handVel = 0,
+	handResp = 0,
+	liftBoost = 1,
+	slip = 0,
+}
+
+local GRAB_SCALES = {
+	{ "GrabFighterArmG", "armG" },
+	{ "GrabLiftStrengthMult", "liftStrength" },
+	{ "GrabStrengthMaxMult", "maxStrength" },
+	{ "GrabFighterMaxVelocity", "fighterVel" },
+	{ "GrabCarryMaxVelocity", "carryVel" },
+	{ "GrabLiftRiseSpeed", "riseSpeed" },
+	{ "GrabFighterLead", "lead" },
+	{ "SlamWindow", "slamWindow" },
+	{ "ArmForce", "armForce" },
+	{ "ArmMaxVelocity", "armVel" },
 }
 
 local TRACKED = {
@@ -101,29 +169,6 @@ local ADMIN = {
 	"HP_NoGrabLimit",
 }
 
-local TITAN_SCALE = {
-	{ "GrabFighterArmG", BOOST },
-	{ "GrabLiftStrengthMult", BOOST },
-	{ "GrabStrengthMaxMult", BOOST },
-	{ "GrabFighterMaxVelocity", BOOST },
-	{ "GrabCarryMaxVelocity", BOOST },
-	{ "GrabLiftRiseSpeed", 10 },
-	{ "GrabFighterLead", 3 },
-	{ "SlamWindow", 5 },
-	{ "ArmForce", ARM_BOOST },
-	{ "ArmMaxVelocity", ARM_BOOST },
-}
-
-local LIGHT_SCALE = {
-	{ "GrabFighterArmG", LIGHT_BOOST },
-	{ "GrabLiftStrengthMult", LIGHT_BOOST },
-	{ "GrabStrengthMaxMult", LIGHT_BOOST },
-	{ "GrabFighterMaxVelocity", LIGHT_BOOST },
-	{ "GrabCarryMaxVelocity", LIGHT_BOOST },
-	{ "GrabLiftRiseSpeed", 20 },
-	{ "GrabFighterLead", 3 },
-}
-
 local UPGRADE_NAMES = { "HP_UpgradeEnergy", "HP_UpgradeSpeed", "HP_UpgradeJump", "HP_UpgradeGrabCooldown" }
 
 local upgradeMult = {
@@ -140,6 +185,8 @@ local upgradeNil = {}
 local saved = {}
 local moveActive = false
 local slick = {}
+local slickBase = {}
+local slickLevel = {}
 
 local function smooth(x)
 	x = math.clamp(x, 0, 1)
@@ -148,6 +195,10 @@ end
 
 local function lerp(a, b, t)
 	return a + (b - a) * t
+end
+
+local function changed(value, base)
+	return math.abs(value - base) > 0.001
 end
 
 local function setConfig(key, value)
@@ -223,23 +274,31 @@ local function overrideFunction(key, make)
 	end
 end
 
-local function applyGrabFunctions(boost)
-	overrideFunction("grabStrength", function()
-		return function()
-			return 1
-		end
-	end)
-	overrideFunction("grabOneHandLift", function()
-		return function()
-			return 1
-		end
-	end)
-	overrideFunction("grabUpgrade", function(original)
-		return function(...)
-			local ok, result = pcall(original, ...)
-			return math.max(ok and tonumber(result) or 1, 1) * boost
-		end
-	end)
+local function applyGrabFunctions()
+	if changed(tune.grabStrength, 0) then
+		overrideFunction("grabStrength", function(original)
+			return function(...)
+				local ok, result = pcall(original, ...)
+				return math.max(ok and tonumber(result) or 0, tune.grabStrength)
+			end
+		end)
+	end
+	if changed(tune.oneHand, 0) then
+		overrideFunction("grabOneHandLift", function(original)
+			return function(...)
+				local ok, result = pcall(original, ...)
+				return math.max(ok and tonumber(result) or 0, tune.oneHand)
+			end
+		end)
+	end
+	if changed(tune.grabUpgrade, 1) then
+		overrideFunction("grabUpgrade", function(original)
+			return function(...)
+				local ok, result = pcall(original, ...)
+				return math.max(ok and tonumber(result) or 1, 1) * tune.grabUpgrade
+			end
+		end)
+	end
 end
 
 local function rebuildConfig()
@@ -286,25 +345,13 @@ local function rebuildConfig()
 			setConfig("GrabFighterMaxTime", math.huge)
 		end
 	end
-	local grabScale = {}
-	if state.titan then
-		for _, pair in TITAN_SCALE do
-			grabScale[pair[1]] = pair[2]
+	for _, pair in GRAB_SCALES do
+		local factor = tune[pair[2]]
+		if changed(factor, 1) then
+			scaleConfig(pair[1], factor)
 		end
 	end
-	if state.light then
-		for _, pair in LIGHT_SCALE do
-			grabScale[pair[1]] = pair[2]
-		end
-	end
-	for key, factor in grabScale do
-		scaleConfig(key, factor)
-	end
-	if state.light then
-		applyGrabFunctions(LIGHT_BOOST)
-	elseif state.titan then
-		applyGrabFunctions(BOOST)
-	end
+	applyGrabFunctions()
 	if state.antiRagdoll then
 		setNumbers({ "FallAngle", "FallAngleDown" }, 1e6)
 		if type(config.GrabHeldSupport) == "table" then
@@ -316,12 +363,27 @@ local function rebuildConfig()
 	end
 end
 
+local function lightActive()
+	return changed(tune.oneHand, 0)
+		or changed(tune.handForce, 0)
+		or changed(tune.handVel, 0)
+		or changed(tune.handResp, 0)
+		or changed(tune.liftBoost, 1)
+		or changed(tune.slip, 0)
+end
+
 local function slipOn(model)
 	for _, part in model:GetChildren() do
-		if part:IsA("BasePart") and slick[part] == nil then
-			slick[part] = part.CustomPhysicalProperties or false
-			local props = part.CurrentPhysicalProperties
-			part.CustomPhysicalProperties = PhysicalProperties.new(props.Density, 0, props.Elasticity, 100, props.ElasticityWeight)
+		if part:IsA("BasePart") then
+			if slick[part] == nil then
+				slick[part] = part.CustomPhysicalProperties or false
+				slickBase[part] = part.CurrentPhysicalProperties
+			end
+			if slickLevel[part] ~= tune.slip then
+				slickLevel[part] = tune.slip
+				local props = slickBase[part]
+				part.CustomPhysicalProperties = PhysicalProperties.new(props.Density, props.Friction * (1 - tune.slip), props.Elasticity, 100, props.ElasticityWeight)
+			end
 		end
 	end
 end
@@ -331,6 +393,8 @@ local function slipOff(part, original)
 		part.CustomPhysicalProperties = original or nil
 	end
 	slick[part] = nil
+	slickBase[part] = nil
+	slickLevel[part] = nil
 end
 
 local function clearSlick()
@@ -349,29 +413,39 @@ local function lightStep(self)
 		if info and info.kind == "fighter" and info.model and info.model.Parent then
 			held[info.model] = true
 			local arm = self.arm[side]
-			if arm then
-				arm.lift = 1
+			if arm and changed(tune.oneHand, 0) then
+				arm.lift = math.max(tonumber(arm.lift) or 0, tune.oneHand)
 			end
 			local reach = self.reach[side]
 			local ap = reach and reach.ap
 			if ap then
-				ap.MaxForce = math.max(ap.MaxForce, self.mass * workspace.Gravity * LIGHT_FORCE_G)
-				ap.MaxVelocity = math.max(ap.MaxVelocity, LIGHT_MIN_VELOCITY)
-				ap.Responsiveness = math.max(ap.Responsiveness, LIGHT_RESPONSIVENESS)
+				if changed(tune.handForce, 0) then
+					ap.MaxForce = math.max(ap.MaxForce, self.mass * workspace.Gravity * tune.handForce)
+				end
+				if changed(tune.handVel, 0) then
+					ap.MaxVelocity = math.max(ap.MaxVelocity, tune.handVel)
+				end
+				if changed(tune.handResp, 0) then
+					ap.Responsiveness = math.max(ap.Responsiveness, tune.handResp)
+				end
 			end
-			local hand = self.parts[side .. "Hand"]
-			local grip = hand and info.tag and hand:FindFirstChild(info.tag)
-			local lift = grip and grip:FindFirstChild("Lift")
-			local force = lift and lift:GetAttribute("Force")
-			if typeof(force) == "Vector3" and not self.airborne and os.clock() >= (self.airborneUntil or 0) then
-				lift.Force = force * LIGHT_LIFT_BOOST
+			if changed(tune.liftBoost, 1) then
+				local hand = self.parts[side .. "Hand"]
+				local grip = hand and info.tag and hand:FindFirstChild(info.tag)
+				local lift = grip and grip:FindFirstChild("Lift")
+				local force = lift and lift:GetAttribute("Force")
+				if typeof(force) == "Vector3" and not self.airborne and os.clock() >= (self.airborneUntil or 0) then
+					lift.Force = force * tune.liftBoost
+				end
 			end
-			slipOn(info.model)
+			if changed(tune.slip, 0) then
+				slipOn(info.model)
+			end
 		end
 	end
 	for part, original in slick do
 		local model = part.Parent and part:FindFirstAncestorOfClass("Model")
-		if not model or not held[model] then
+		if not model or not held[model] or not changed(tune.slip, 0) then
 			slipOff(part, original)
 		end
 	end
@@ -392,7 +466,7 @@ local function extraStep(self)
 			end
 		end
 	end
-	if state.light then
+	if lightActive() then
 		lightStep(self)
 	elseif next(slick) ~= nil then
 		clearSlick()
@@ -668,15 +742,15 @@ if hookmetamethod and getnamecallmethod then
 		local old
 		old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
 			if getnamecallmethod() == "FireServer" then
-				if state.deadly and self == hitRemote then
+				if changed(tune.hit, 1) and self == hitRemote then
 					local part, target, velocity = ...
 					if typeof(velocity) == "Vector3" then
-						return old(self, part, target, velocity * HIT_MULT)
+						return old(self, part, target, velocity * tune.hit)
 					end
-				elseif state.deadly and self == slamRemote then
+				elseif changed(tune.slam, 1) and self == slamRemote then
 					local part, impulse, position = ...
 					if type(impulse) == "number" then
-						return old(self, part, impulse * SLAM_MULT, position)
+						return old(self, part, impulse * tune.slam, position)
 					end
 				elseif state.unbreakable and self == bodyHitRemote then
 					return
@@ -685,6 +759,38 @@ if hookmetamethod and getnamecallmethod then
 			return old(self, ...)
 		end))
 	end)
+end
+
+local suspended = nil
+
+local function suspendMoveStates()
+	if suspended then
+		return
+	end
+	suspended = {
+		antiRagdoll = state.antiRagdoll,
+		noSlowdown = state.noSlowdown,
+	}
+	if suspended.antiRagdoll or suspended.noSlowdown then
+		state.antiRagdoll = false
+		state.noSlowdown = false
+		rebuildConfig()
+		refresh()
+	end
+end
+
+local function resumeMoveStates()
+	local previous = suspended
+	if not previous then
+		return
+	end
+	suspended = nil
+	if previous.antiRagdoll or previous.noSlowdown then
+		state.antiRagdoll = previous.antiRagdoll
+		state.noSlowdown = previous.noSlowdown
+		rebuildConfig()
+		refresh()
+	end
 end
 
 local function legPose(self, side, pitch, knee, roll, torqueMult)
@@ -722,6 +828,7 @@ local function runSpinKick()
 		return
 	end
 	moveActive = true
+	suspendMoveStates()
 
 	local TURNS = 1
 	local DURATION = 0.6
@@ -762,6 +869,7 @@ local function runSpinKick()
 			end)
 		end
 		moveActive = false
+		resumeMoveStates()
 	end
 
 	local function begin(self)
@@ -919,6 +1027,7 @@ local function runDropkick()
 		return
 	end
 	moveActive = true
+	suspendMoveStates()
 
 	local DASH = 25
 	local LIFT_SCALE = 0.9
@@ -948,6 +1057,7 @@ local function runDropkick()
 			end)
 		end
 		moveActive = false
+		resumeMoveStates()
 	end
 
 	local function rotate(self, omega)
@@ -1035,6 +1145,7 @@ local function runHeadbutt()
 		return
 	end
 	moveActive = true
+	suspendMoveStates()
 
 	local WIND_TIME = 0.18
 	local STRIKE_TIME = 0.12
@@ -1114,6 +1225,7 @@ local function runHeadbutt()
 			end)
 		end
 		moveActive = false
+		resumeMoveStates()
 	end
 
 	local function phase(elapsed)
@@ -1241,8 +1353,8 @@ local function createShortcut(name, action, index)
 	button.Selectable = false
 	button.Text = name
 	button.TextColor3 = Color3.new(1, 1, 1)
-	button.Font = Enum.Font.GothamBold
-	button.TextSize = 15
+	button.Font = Enum.Font.SourceSans
+	button.TextSize = 18
 	button.Visible = false
 	button.Parent = shortcutGui
 
@@ -1324,6 +1436,64 @@ local function setLocked(element, locked)
 	end)
 end
 
+local controls = {}
+local controlOrder = {}
+local loading = false
+
+local function addToggle(container, id, title, desc, apply)
+	local entry = { kind = "toggle", type = "boolean", value = false, apply = apply }
+	entry.element = container:Toggle({
+		Title = title,
+		Desc = desc,
+		Value = false,
+		Callback = function(value)
+			entry.value = value
+			if not loading then
+				apply(value)
+			end
+		end,
+	})
+	controls[id] = entry
+	table.insert(controlOrder, id)
+	return entry.element
+end
+
+local function addSlider(container, id, props, apply)
+	local entry = { kind = "slider", type = "number", value = props.Default, apply = apply }
+	entry.element = container:Slider({
+		Title = props.Title,
+		Desc = props.Desc,
+		Step = props.Step,
+		Value = { Min = props.Min, Max = props.Max, Default = props.Default },
+		Locked = props.Locked,
+		Callback = function(value)
+			entry.value = value
+			if not loading then
+				apply(value)
+			end
+		end,
+	})
+	controls[id] = entry
+	table.insert(controlOrder, id)
+	return entry.element
+end
+
+local function addTune(tab, title, desc, key, min, max, step, onChange)
+	return addSlider(tab, "tune_" .. key, {
+		Title = title,
+		Desc = desc,
+		Step = step,
+		Min = min,
+		Max = max,
+		Default = min,
+	}, function(value)
+		tune[key] = value
+		if onChange then
+			onChange()
+		end
+	end)
+end
+
 local Window = WindUI:CreateWindow({
 	Title = "MichalychHub",
 	Icon = "swords",
@@ -1360,157 +1530,114 @@ local UpgradesTab = Window:Tab({
 	Icon = "zap",
 })
 
-PlayerTab:Toggle({
-	Title = "Infinite Stamina",
-	Desc = "Stamina never drains",
-	Value = false,
-	Callback = function(value)
-		state.stamina = value
-		refresh()
-	end,
+pcall(function()
+	Window:Divider()
+end)
+
+local ThemesTab = Window:Tab({
+	Title = "Themes",
+	Icon = "palette",
 })
 
-PlayerTab:Toggle({
-	Title = "Anti Knockout",
-	Desc = "No unconscious state on your side",
-	Value = false,
-	Callback = function(value)
-		state.knockout = value
-		refresh()
-	end,
+local CreditsTab = Window:Tab({
+	Title = "Credits",
+	Icon = "users",
 })
 
-PlayerTab:Toggle({
-	Title = "Unbreakable Body",
-	Desc = "No broken limbs, full limb health",
-	Value = false,
-	Callback = function(value)
-		state.unbreakable = value
-		refresh()
-	end,
+local ConfigTab = Window:Tab({
+	Title = "Config",
+	Icon = "settings",
 })
 
-PlayerTab:Toggle({
-	Title = "Auto Respawn",
-	Desc = "Instant respawn on death or KO (KO skipped if Anti Knockout is on)",
-	Value = false,
-	Callback = function(value)
-		state.autoRespawn = value
-	end,
-})
+addToggle(PlayerTab, "stamina", "Infinite Stamina", "Stamina never drains", function(value)
+	state.stamina = value
+	refresh()
+end)
 
-MovementTab:Toggle({
-	Title = "No Inertia",
-	Desc = "Stop and start instantly, no sliding",
-	Value = false,
-	Callback = function(value)
-		state.noInertia = value
-		rebuildConfig()
-	end,
-})
+addToggle(PlayerTab, "knockout", "Anti Knockout", "No unconscious state on your side", function(value)
+	state.knockout = value
+	refresh()
+end)
 
-MovementTab:Toggle({
-	Title = "No Slowdown",
-	Desc = "Fast turning, no slowdown on direction change",
-	Value = false,
-	Callback = function(value)
+addToggle(PlayerTab, "unbreakable", "Unbreakable Body", "No broken limbs, full limb health", function(value)
+	state.unbreakable = value
+	refresh()
+end)
+
+addToggle(PlayerTab, "autoRespawn", "Auto Respawn", "Instant respawn on death or KO (KO skipped if Anti Knockout is on)", function(value)
+	state.autoRespawn = value
+end)
+
+addToggle(MovementTab, "noInertia", "No Inertia", "Stop and start instantly, no sliding", function(value)
+	state.noInertia = value
+	rebuildConfig()
+end)
+
+addToggle(MovementTab, "noSlowdown", "Faster Turning", "Fast turning, no slowdown on direction change", function(value)
+	if suspended then
+		suspended.noSlowdown = value
+	else
 		state.noSlowdown = value
-		rebuildConfig()
-	end,
-})
+	end
+	rebuildConfig()
+end)
 
-MovementTab:Toggle({
-	Title = "Instant Get Up",
-	Desc = "Stand up right after falling",
-	Value = false,
-	Callback = function(value)
-		state.getUp = value
-		rebuildConfig()
-	end,
-})
+addToggle(MovementTab, "getUp", "Instant Get Up", "Stand up right after falling", function(value)
+	state.getUp = value
+	rebuildConfig()
+end)
 
-MovementTab:Toggle({
-	Title = "Anti Ragdoll",
-	Desc = "Stay on your feet, no ragdoll from hits",
-	Value = false,
-	Callback = function(value)
+addToggle(MovementTab, "antiRagdoll", "Anti Ragdoll", "Stay on your feet, no ragdoll from hits", function(value)
+	if suspended then
+		suspended.antiRagdoll = value
+	else
 		state.antiRagdoll = value
-		rebuildConfig()
-		refresh()
-	end,
-})
+	end
+	rebuildConfig()
+	refresh()
+end)
 
-MovementTab:Toggle({
-	Title = "Infinite Wall Jump",
-	Desc = "Jump off walls without a cooldown",
-	Value = false,
-	Callback = function(value)
-		state.wallJump = value
-		rebuildConfig()
-	end,
-})
+addToggle(MovementTab, "wallJump", "Infinite Wall Jump", "Jump off walls without a cooldown", function(value)
+	state.wallJump = value
+	rebuildConfig()
+end)
 
-CombatTab:Toggle({
-	Title = "Anti Knockback",
-	Desc = "Hits do not push you",
-	Value = false,
-	Callback = function(value)
-		state.noKnockback = value
-	end,
-})
+addToggle(CombatTab, "noKnockback", "Anti Knockback", "Hits do not push you", function(value)
+	state.noKnockback = value
+end)
 
-CombatTab:Toggle({
-	Title = "Deadly Punches",
-	Desc = "Boosts hit and slam strength",
-	Value = false,
-	Callback = function(value)
-		state.deadly = value
-	end,
-})
+addTune(CombatTab, "Hit Strength", "Punch strength multiplier, minimum is default", "hit", 1, 15, 0.5)
+addTune(CombatTab, "Slam Strength", "Slam strength multiplier, minimum is default", "slam", 1, 15, 0.5)
 
-GrabTab:Toggle({
-	Title = "No Grab Cooldown",
-	Desc = "Grab again right away",
-	Value = false,
-	Callback = function(value)
-		state.grabCooldown = value
-		refresh()
-	end,
-})
+addToggle(GrabTab, "grabCooldown", "No Grab Cooldown", "Grab again right away", function(value)
+	state.grabCooldown = value
+	refresh()
+end)
 
-GrabTab:Toggle({
-	Title = "Forever Grab",
-	Desc = "Grab holds much longer and resists breaking",
-	Value = false,
-	Callback = function(value)
-		state.foreverGrab = value
-		rebuildConfig()
-		refresh()
-	end,
-})
+addToggle(GrabTab, "foreverGrab", "Forever Grab", "Grab holds much longer and resists breaking", function(value)
+	state.foreverGrab = value
+	rebuildConfig()
+	refresh()
+end)
 
-GrabTab:Toggle({
-	Title = "Titan Grab",
-	Desc = "Easy lift and powerful throw",
-	Value = false,
-	Callback = function(value)
-		state.titan = value
-		rebuildConfig()
-	end,
-})
-
-GrabTab:Toggle({
-	Title = "Light Grab",
-	Desc = "Drag and lift players with ease, even one-handed",
-	Value = false,
-	Callback = function(value)
-		state.light = value
-		rebuildConfig()
-		if not value then
-			clearSlick()
-		end
-	end,
-})
+addTune(GrabTab, "Arm G", "Fighter arm strength multiplier", "armG", 1, 30, 0.5, rebuildConfig)
+addTune(GrabTab, "Lift Strength", "Lift strength multiplier", "liftStrength", 1, 30, 0.5, rebuildConfig)
+addTune(GrabTab, "Max Strength", "Maximum grab strength multiplier", "maxStrength", 1, 30, 0.5, rebuildConfig)
+addTune(GrabTab, "Fighter Max Velocity", "Fighter grab speed multiplier", "fighterVel", 1, 30, 0.5, rebuildConfig)
+addTune(GrabTab, "Carry Max Velocity", "Carry speed multiplier", "carryVel", 1, 30, 0.5, rebuildConfig)
+addTune(GrabTab, "Lift Rise Speed", "Lift speed multiplier", "riseSpeed", 1, 40, 1, rebuildConfig)
+addTune(GrabTab, "Fighter Lead", "Grab lead multiplier", "lead", 1, 6, 0.25, rebuildConfig)
+addTune(GrabTab, "Slam Window", "Slam window multiplier", "slamWindow", 1, 10, 0.5, rebuildConfig)
+addTune(GrabTab, "Arm Force", "Arm force multiplier", "armForce", 1, 10, 0.5, rebuildConfig)
+addTune(GrabTab, "Arm Max Velocity", "Arm speed multiplier", "armVel", 1, 10, 0.5, rebuildConfig)
+addTune(GrabTab, "Grab Upgrade Boost", "Grab upgrade multiplier", "grabUpgrade", 1, 30, 0.5, rebuildConfig)
+addTune(GrabTab, "Grab Strength", "Minimum grab strength, 0 is default", "grabStrength", 0, 1, 0.05, rebuildConfig)
+addTune(GrabTab, "One Hand Lift", "Minimum one hand lift, 0 is default", "oneHand", 0, 1, 0.05, rebuildConfig)
+addTune(GrabTab, "Hand Force", "Minimum hand force, 0 is default", "handForce", 0, 160, 5)
+addTune(GrabTab, "Hand Velocity", "Minimum hand speed, 0 is default", "handVel", 0, 240, 5)
+addTune(GrabTab, "Hand Responsiveness", "Minimum hand responsiveness, 0 is default", "handResp", 0, 400, 10)
+addTune(GrabTab, "Lift Force Boost", "Lift force multiplier", "liftBoost", 1, 4, 0.1)
+addTune(GrabTab, "Grabbed Slipperiness", "Grabbed players slide easier, 0 is default", "slip", 0, 1, 0.05)
 
 for _, move in MOVES do
 	FunTab:Button({
@@ -1529,14 +1656,9 @@ local ShortcutsSection = FunTab:Section({
 
 for index, move in MOVES do
 	local button = createShortcut(move.name, move.run, index)
-	ShortcutsSection:Toggle({
-		Title = move.name,
-		Desc = "Draggable button on screen",
-		Value = false,
-		Callback = function(value)
-			button.Visible = value
-		end,
-	})
+	addToggle(ShortcutsSection, "shortcut_" .. index, move.name, "Draggable button on screen", function(value)
+		button.Visible = value
+	end)
 end
 
 local energySlider = nil
@@ -1544,81 +1666,246 @@ local speedSlider = nil
 local jumpSlider = nil
 local grabCooldownSlider = nil
 
-UpgradesTab:Toggle({
-	Title = "Change Upgrades",
-	Desc = "Multiplies your purchased upgrades",
-	Value = false,
-	Callback = function(value)
-		state.upgrades = value
-		setLocked(energySlider, not value)
-		setLocked(speedSlider, not value)
-		setLocked(jumpSlider, not value)
-		setLocked(grabCooldownSlider, not value)
-		if value then
-			enforce(current)
-		else
-			upgradesOff()
-		end
-	end,
-})
+addToggle(UpgradesTab, "upgrades", "Change Upgrades", "Multiplies your purchased upgrades", function(value)
+	state.upgrades = value
+	setLocked(energySlider, not value)
+	setLocked(speedSlider, not value)
+	setLocked(jumpSlider, not value)
+	setLocked(grabCooldownSlider, not value)
+	if value then
+		enforce(current)
+	else
+		upgradesOff()
+	end
+end)
 
-energySlider = UpgradesTab:Slider({
+energySlider = addSlider(UpgradesTab, "upgrade_energy", {
 	Title = "Energy Multiplier",
 	Desc = "Max stamina",
 	Step = 0.1,
-	Value = { Min = 1, Max = 10, Default = 2 },
+	Min = 1,
+	Max = 10,
+	Default = 2,
 	Locked = true,
-	Callback = function(value)
-		upgradeMult.HP_UpgradeEnergy = value
-		if state.upgrades then
-			enforce(current)
-		end
-	end,
-})
+}, function(value)
+	upgradeMult.HP_UpgradeEnergy = value
+	if state.upgrades then
+		enforce(current)
+	end
+end)
 
-speedSlider = UpgradesTab:Slider({
+speedSlider = addSlider(UpgradesTab, "upgrade_speed", {
 	Title = "Speed Multiplier",
 	Desc = "Run speed",
 	Step = 0.1,
-	Value = { Min = 1, Max = 5, Default = 2 },
+	Min = 1,
+	Max = 5,
+	Default = 2,
 	Locked = true,
-	Callback = function(value)
-		upgradeMult.HP_UpgradeSpeed = value
-		if state.upgrades then
-			enforce(current)
-		end
-	end,
-})
+}, function(value)
+	upgradeMult.HP_UpgradeSpeed = value
+	if state.upgrades then
+		enforce(current)
+	end
+end)
 
-jumpSlider = UpgradesTab:Slider({
+jumpSlider = addSlider(UpgradesTab, "upgrade_jump", {
 	Title = "Jump Multiplier",
 	Desc = "Jump height",
 	Step = 0.1,
-	Value = { Min = 1, Max = 5, Default = 2 },
+	Min = 1,
+	Max = 5,
+	Default = 2,
 	Locked = true,
-	Callback = function(value)
-		upgradeMult.HP_UpgradeJump = value
-		if state.upgrades then
-			enforce(current)
-		end
-	end,
-})
+}, function(value)
+	upgradeMult.HP_UpgradeJump = value
+	if state.upgrades then
+		enforce(current)
+	end
+end)
 
-grabCooldownSlider = UpgradesTab:Slider({
+grabCooldownSlider = addSlider(UpgradesTab, "upgrade_grabcooldown", {
 	Title = "Grab Cooldown Scale",
 	Desc = "Lower = shorter grab cooldown",
 	Step = 0.05,
-	Value = { Min = 0.1, Max = 1, Default = 0.5 },
+	Min = 0.1,
+	Max = 1,
+	Default = 0.5,
 	Locked = true,
-	Callback = function(value)
-		upgradeMult.HP_UpgradeGrabCooldown = value
-		if state.upgrades then
-			enforce(current)
-		end
-	end,
-})
+}, function(value)
+	upgradeMult.HP_UpgradeGrabCooldown = value
+	if state.upgrades then
+		enforce(current)
+	end
+end)
 
 setLocked(energySlider, true)
 setLocked(speedSlider, true)
 setLocked(jumpSlider, true)
 setLocked(grabCooldownSlider, true)
+
+local themeNames = {}
+for name in pairs(WindUI:GetThemes()) do
+	table.insert(themeNames, name)
+end
+table.sort(themeNames)
+
+local themeDropdown = ThemesTab:Dropdown({
+	Title = "Theme",
+	Desc = "Switch WindUI theme",
+	Values = themeNames,
+	Value = WindUI:GetCurrentTheme(),
+	Callback = function(selected)
+		local name = type(selected) == "table" and selected.Title or selected
+		if type(name) == "string" then
+			WindUI:SetTheme(name)
+		end
+	end,
+})
+
+local function fetchProfile(userId)
+	local displayName = nil
+	local userName = nil
+	pcall(function()
+		local body = game:HttpGet("https://users.roblox.com/v1/users/" .. userId)
+		local data = HttpService:JSONDecode(body)
+		if type(data) == "table" then
+			displayName = data.displayName
+			userName = data.name
+		end
+	end)
+	if not userName then
+		pcall(function()
+			userName = Players:GetNameFromUserIdAsync(userId)
+		end)
+	end
+	return displayName or userName or tostring(userId), userName or tostring(userId)
+end
+
+local function fetchAvatar(userId)
+	local asset = nil
+	pcall(function()
+		local body = game:HttpGet("https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=" .. userId .. "&size=420x420&format=Png&isCircular=false")
+		local data = HttpService:JSONDecode(body)
+		local entry = type(data) == "table" and type(data.data) == "table" and data.data[1]
+		if entry and type(entry.imageUrl) == "string" and entry.imageUrl ~= "" then
+			local bytes = game:HttpGet(entry.imageUrl)
+			if not isfolder(CONFIG_FOLDER) then
+				makefolder(CONFIG_FOLDER)
+			end
+			local path = CONFIG_FOLDER .. "/avatar_" .. userId .. ".png"
+			writefile(path, bytes)
+			asset = getcustomasset(path)
+		end
+	end)
+	return asset or ("rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=420&h=420")
+end
+
+task.spawn(function()
+	local displayName, userName = fetchProfile(CREDITS_USER_ID)
+	local avatar = fetchAvatar(CREDITS_USER_ID)
+	CreditsTab:Paragraph({
+		Title = displayName,
+		Desc = "@" .. userName,
+		Image = avatar,
+		ImageSize = 72,
+	})
+end)
+
+local function notify(title, content)
+	pcall(function()
+		WindUI:Notify({
+			Title = title,
+			Content = content,
+			Duration = 3,
+		})
+	end)
+end
+
+local function saveConfig()
+	local values = {}
+	for _, id in controlOrder do
+		values[id] = controls[id].value
+	end
+	local payload = {
+		values = values,
+		theme = WindUI:GetCurrentTheme(),
+	}
+	local ok = pcall(function()
+		if not isfolder(CONFIG_FOLDER) then
+			makefolder(CONFIG_FOLDER)
+		end
+		writefile(CONFIG_FILE, HttpService:JSONEncode(payload))
+	end)
+	if ok then
+		notify("Config", "Config saved")
+	else
+		notify("Config", "Failed to save config")
+	end
+end
+
+local function clearConfig()
+	local ok = pcall(function()
+		if isfile(CONFIG_FILE) then
+			delfile(CONFIG_FILE)
+		end
+	end)
+	if ok then
+		notify("Config", "Config cleared")
+	else
+		notify("Config", "Failed to clear config")
+	end
+end
+
+local function loadConfig()
+	local okExists, exists = pcall(isfile, CONFIG_FILE)
+	if not okExists or not exists then
+		return
+	end
+	local okRead, raw = pcall(readfile, CONFIG_FILE)
+	if not okRead then
+		return
+	end
+	local okDecode, data = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not okDecode or type(data) ~= "table" then
+		return
+	end
+	local values = type(data.values) == "table" and data.values or {}
+	loading = true
+	for _, kind in { "slider", "toggle" } do
+		for _, id in controlOrder do
+			local entry = controls[id]
+			local value = values[id]
+			if entry.kind == kind and value ~= nil and type(value) == entry.type then
+				pcall(function()
+					entry.element:Set(value)
+				end)
+				entry.value = value
+				pcall(entry.apply, value)
+			end
+		end
+	end
+	loading = false
+	if type(data.theme) == "string" and WindUI:GetThemes()[data.theme] then
+		WindUI:SetTheme(data.theme)
+		pcall(function()
+			themeDropdown:Select(data.theme)
+		end)
+	end
+end
+
+ConfigTab:Button({
+	Title = "Save Config",
+	Desc = "Save all settings to the config file",
+	Callback = saveConfig,
+})
+
+ConfigTab:Button({
+	Title = "Clear Config",
+	Desc = "Delete the saved config file",
+	Callback = clearConfig,
+})
+
+loadConfig()
