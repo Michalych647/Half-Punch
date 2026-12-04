@@ -2399,7 +2399,9 @@ local HOLD_GRACE = 1
 
 local grabRemote = remotes:FindFirstChild("Grab")
 local grabCounter = 100
-local selectedTarget = "All"
+local selectedTargets = { "All" }
+local applyingSelection = false
+local bringActive = false
 local jobId = 0
 local loopActive = false
 local freezeActive = false
@@ -2497,7 +2499,7 @@ local function holdWatcher(target)
 end
 
 local function isMulti()
-	return selectedTarget == "All" or selectedTarget == "Nonfriends"
+	return selectedTargets[1] == "All" or selectedTargets[1] == "Nonfriends"
 end
 
 local function isFriend(plr)
@@ -2523,15 +2525,18 @@ end
 local function gatherTargets()
 	local list = {}
 	if isMulti() then
+		local mode = selectedTargets[1]
 		for _, plr in Players:GetPlayers() do
-			if plr ~= player and (selectedTarget == "All" or not isFriend(plr)) then
+			if plr ~= player and (mode == "All" or not isFriend(plr)) then
 				table.insert(list, plr)
 			end
 		end
 	else
-		local plr = findPlayer(selectedTarget)
-		if plr then
-			table.insert(list, plr)
+		for _, name in selectedTargets do
+			local plr = findPlayer(name)
+			if plr then
+				table.insert(list, plr)
+			end
 		end
 	end
 	return list
@@ -2783,8 +2788,9 @@ end
 
 local function killPass(token)
 	local attempted = false
-	local limit = isMulti() and KILL_LIMIT or math.huge
-	for _, plr in gatherTargets() do
+	local targets = gatherTargets()
+	local limit = (isMulti() or #targets > 1) and KILL_LIMIT or math.huge
+	for _, plr in targets do
 		if not isCurrent(token) then
 			break
 		end
@@ -2923,17 +2929,29 @@ local function freezeTarget(token, plr)
 	end
 end
 
-local function singleTarget(action)
+local function listTargets(action)
 	if isMulti() then
 		notify("Error", action .. " does not work with All or Nonfriends")
 		return nil
 	end
-	local plr = findPlayer(selectedTarget)
-	if not plr then
+	local list = gatherTargets()
+	if #list == 0 then
 		notify("Error", "Player not found")
 		return nil
 	end
-	return plr
+	return list
+end
+
+local function singleTarget(action)
+	local list = listTargets(action)
+	if not list then
+		return nil
+	end
+	if #list > 1 then
+		notify("Error", action .. " works with a single player only")
+		return nil
+	end
+	return list[1]
 end
 
 local function playerValues(excluded)
@@ -2943,23 +2961,47 @@ local function playerValues(excluded)
 	for _, plr in Players:GetPlayers() do
 		if plr ~= player and plr ~= excluded then
 			local label = plr.DisplayName .. " (@" .. plr.Name .. ")"
-			table.insert(entries, { label = label, name = plr.Name })
+			table.insert(entries, { label = label, name = plr.Name, userId = plr.UserId })
 		end
 	end
 	table.sort(entries, function(a, b)
 		return a.label:lower() < b.label:lower()
 	end)
-	local values = { "All", "Nonfriends" }
+	local values = {
+		{ Title = "All", Icon = "users" },
+		{ Title = "Nonfriends", Icon = "user-x" },
+	}
 	labelToName.All = "All"
 	labelToName.Nonfriends = "Nonfriends"
 	nameToLabel.All = "All"
 	nameToLabel.Nonfriends = "Nonfriends"
 	for _, entry in entries do
-		table.insert(values, entry.label)
+		table.insert(values, {
+			Title = entry.label,
+			Icon = "rbxthumb://type=AvatarHeadShot&id=" .. entry.userId .. "&w=150&h=150",
+		})
 		labelToName[entry.label] = entry.name
 		nameToLabel[entry.name] = entry.label
 	end
 	return values
+end
+
+local function selectedLabels()
+	local labels = {}
+	for _, name in selectedTargets do
+		if nameToLabel[name] then
+			table.insert(labels, nameToLabel[name])
+		end
+	end
+	return labels
+end
+
+local function applySelection()
+	applyingSelection = true
+	pcall(function()
+		playerDropdown:Select(selectedLabels())
+	end)
+	applyingSelection = false
 end
 
 local function refreshPlayers(excluded)
@@ -2967,26 +3009,85 @@ local function refreshPlayers(excluded)
 		return
 	end
 	local values = playerValues(excluded)
-	if not nameToLabel[selectedTarget] then
-		selectedTarget = "All"
+	local kept = {}
+	for _, name in selectedTargets do
+		if nameToLabel[name] then
+			table.insert(kept, name)
+		end
 	end
+	if #kept == 0 then
+		kept = { "All" }
+	end
+	selectedTargets = kept
+	applyingSelection = true
 	pcall(function()
 		playerDropdown:Refresh(values)
 	end)
-	pcall(function()
-		playerDropdown:Select(nameToLabel[selectedTarget])
-	end)
+	applyingSelection = false
+	applySelection()
+end
+
+local function normalizeTargets(names)
+	local previous = {}
+	for _, name in selectedTargets do
+		previous[name] = true
+	end
+	local special = nil
+	for _, name in names do
+		if (name == "All" or name == "Nonfriends") and not previous[name] then
+			special = name
+		end
+	end
+	if special then
+		return { special }
+	end
+	local result = {}
+	for _, name in names do
+		if name ~= "All" and name ~= "Nonfriends" then
+			table.insert(result, name)
+		end
+	end
+	if #result == 0 then
+		return { names[1] or "All" }
+	end
+	return result
 end
 
 playerDropdown = PlayersTab:Dropdown({
 	Title = "Target",
-	Desc = "All, Nonfriends or a single player",
+	Desc = "All, Nonfriends or any number of players",
 	Values = playerValues(nil),
-	Value = "All",
+	Value = { "All" },
+	Multi = true,
 	Callback = function(selected)
-		local label = type(selected) == "table" and selected.Title or selected
-		if type(label) == "string" then
-			selectedTarget = labelToName[label] or label
+		if applyingSelection then
+			return
+		end
+		local names = {}
+		local items = type(selected) == "table" and selected or { selected }
+		for _, item in items do
+			local label = type(item) == "table" and item.Title or item
+			local name = type(label) == "string" and labelToName[label]
+			if name then
+				table.insert(names, name)
+			end
+		end
+		local result = normalizeTargets(names)
+		local same = #result == #names
+		if same then
+			local lookup = {}
+			for _, name in names do
+				lookup[name] = true
+			end
+			for _, name in result do
+				if not lookup[name] then
+					same = false
+				end
+			end
+		end
+		selectedTargets = result
+		if not same then
+			applySelection()
 		end
 	end,
 })
@@ -3001,15 +3102,15 @@ end)
 
 loopToggle = PlayersTab:Toggle({
 	Title = "LoopKill",
-	Desc = "Keeps killing the target nonstop",
+	Desc = "Keeps killing the selected targets nonstop",
 	Value = false,
 	Callback = function(value)
 		if value then
 			if loopActive then
 				return
 			end
-			if freezeActive then
-				notify("Error", "Turn off Freeze first")
+			if freezeActive or bringActive then
+				notify("Error", "Turn off Freeze and Bring first")
 				task.defer(function()
 					pcall(function()
 						loopToggle:Set(false)
@@ -3042,8 +3143,8 @@ freezeToggle = PlayersTab:Toggle({
 				return
 			end
 			local plr = nil
-			if loopActive then
-				notify("Error", "Turn off LoopKill first")
+			if loopActive or bringActive then
+				notify("Error", "Turn off LoopKill and Bring first")
 			else
 				plr = singleTarget("Freeze")
 			end
@@ -3074,10 +3175,10 @@ freezeToggle = PlayersTab:Toggle({
 
 PlayersTab:Button({
 	Title = "Kill",
-	Desc = "Kill the target once",
+	Desc = "Kill the selected targets once",
 	Callback = function()
-		if loopActive or freezeActive then
-			notify("Error", "Turn off LoopKill and Freeze first")
+		if loopActive or freezeActive or bringActive then
+			notify("Error", "Turn off LoopKill, Freeze and Bring first")
 			return
 		end
 		startJob(function(token)
@@ -3090,19 +3191,34 @@ PlayersTab:Button({
 
 PlayersTab:Button({
 	Title = "Bring",
-	Desc = "Carry the target to where you stand",
+	Desc = "Carry the selected players to where you stand one by one, press again to cancel",
 	Callback = function()
+		if bringActive then
+			bringActive = false
+			stopJob()
+			notify("Bring", "Cancelled")
+			return
+		end
 		if loopActive or freezeActive then
 			notify("Error", "Turn off LoopKill and Freeze first")
 			return
 		end
-		local plr = singleTarget("Bring")
-		if not plr then
+		local list = listTargets("Bring")
+		if not list then
 			return
 		end
+		bringActive = true
 		startJob(function(token)
-			bringTarget(token, plr)
-		end)
+			for _, plr in list do
+				if not isCurrent(token) then
+					break
+				end
+				bringTarget(token, plr)
+			end
+			if isCurrent(token) then
+				bringActive = false
+			end
+		end, true)
 	end,
 })
 
