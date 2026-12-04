@@ -110,6 +110,10 @@ local state = {
 	getUp = false,
 	wallJump = false,
 	kickForce = false,
+	killAura = false,
+	noWallSlam = false,
+	autoGuard = false,
+	airControl = false,
 	grabKill = false,
 	actionGrab = false,
 }
@@ -195,6 +199,10 @@ local slickBase = {}
 local slickLevel = {}
 local kickActive = setmetatable({}, { __mode = "k" })
 local playerController = nil
+local jobBusy = false
+local autoGuarding = setmetatable({}, { __mode = "k" })
+local airSaved = setmetatable({}, { __mode = "k" })
+local aura = { range = 10.5, cooldown = 0.13, part = "Head" }
 
 local function smooth(x)
 	x = math.clamp(x, 0, 1)
@@ -368,6 +376,16 @@ local function rebuildConfig()
 		end
 	end
 	applyGrabFunctions()
+	if state.noWallSlam then
+		setNumbers({ "BodyHitMinImpulse", "BodyHitCooldown" }, 9e9)
+	end
+	if state.autoGuard then
+		setNumbers({ "HighGuardDelay" }, 0)
+		setNumbers({ "HighGuardSwingFrom", "HighGuardSwingTo" }, 999)
+		scaleConfig("GuardForce", 2)
+		scaleConfig("GuardResponsiveness", 2)
+		scaleConfig("GuardMaxVelocity", 2)
+	end
 	if state.antiRagdoll then
 		setNumbers({ "FallAngle", "FallAngleDown" }, 1e6)
 		if type(config.GrabHeldSupport) == "table" then
@@ -542,6 +560,331 @@ local function kickStep(self, before)
 	end
 end
 
+local ragdollRig = nil
+pcall(function()
+	ragdollRig = require(halfPunch:WaitForChild("RagdollRig"))
+end)
+
+local FIGHTER_TAG = "HP_Fighter"
+local BODY_PARTS = { "Head", "UpperTorso", "LowerTorso" }
+if type(ragdollRig) == "table" then
+	if type(ragdollRig.Tag) == "string" then
+		FIGHTER_TAG = ragdollRig.Tag
+	end
+	if type(ragdollRig.BodyParts) == "table" then
+		BODY_PARTS = ragdollRig.BodyParts
+	end
+end
+
+local PRIORITY_PARTS = { "Head", "UpperTorso", "LowerTorso" }
+local STRIKE_PARTS = { "LeftHand", "RightHand", "LeftLowerArm", "RightLowerArm", "LeftFoot", "RightFoot" }
+local GUARD_RANGE = 7.5
+local KILL_COOLDOWN = 0.1
+local lastSwingSide = "Left"
+local lastSwingAt = 0
+
+local function collectFighters(myChar)
+	local list = {}
+	local seen = {}
+	local function tryAdd(model)
+		if not model or seen[model] or model == myChar then
+			return
+		end
+		seen[model] = true
+		if not model:GetAttribute("HP_Ready") then
+			return
+		end
+		if model:FindFirstChildOfClass("ForceField") then
+			return
+		end
+		local humanoid = model:FindFirstChildOfClass("Humanoid")
+		if not humanoid or humanoid.Health <= 0 then
+			return
+		end
+		local root = model:FindFirstChild("Head") or model:FindFirstChild("UpperTorso") or model:FindFirstChild("LowerTorso")
+		if root then
+			table.insert(list, {
+				model = model,
+				root = root,
+				unconscious = model:GetAttribute("Unconscious") == true,
+			})
+		end
+	end
+	for _, model in CollectionService:GetTagged(FIGHTER_TAG) do
+		tryAdd(model)
+	end
+	for _, plr in Players:GetPlayers() do
+		if plr ~= player and plr.Character then
+			tryAdd(plr.Character)
+		end
+	end
+	return list
+end
+
+local function pickBestHitPart(model, handPos)
+	local order = { aura.part }
+	for _, name in PRIORITY_PARTS do
+		if name ~= aura.part then
+			table.insert(order, name)
+		end
+	end
+	for _, name in order do
+		local part = model:FindFirstChild(name)
+		if part and part:IsA("BasePart") and (part.Position - handPos).Magnitude <= 6.8 then
+			return part
+		end
+	end
+	local bestPart = nil
+	local bestDist = 6.8
+	for _, name in BODY_PARTS do
+		local part = model:FindFirstChild(name)
+		if part and part:IsA("BasePart") then
+			local distance = (part.Position - handPos).Magnitude
+			if distance <= bestDist then
+				bestPart = part
+				bestDist = distance
+			end
+		end
+	end
+	return bestPart
+end
+
+local function aimToward(ctrl, targetPos)
+	local upper = ctrl.parts and ctrl.parts.UpperTorso
+	if not upper then
+		return
+	end
+	local frame = CFrame.new(upper.Position) * CFrame.Angles(0, ctrl.yaw or 0, 0)
+	local localDir = frame:VectorToObjectSpace(targetPos - upper.Position)
+	if localDir.Magnitude < 0.01 then
+		return
+	end
+	local aimRadius = config and config.AimRadius or 90
+	local yawScale = config and config.ArmYawScale or 1.25
+	local yawDeg = math.deg(math.atan2(localDir.X, -localDir.Z))
+	local elevDeg = math.deg(math.asin(math.clamp(localDir.Unit.Y, -1, 1)))
+	ctrl.input.aimTarget = Vector2.new(
+		math.clamp(yawDeg / yawScale, -aimRadius, aimRadius),
+		math.clamp(elevDeg, -aimRadius, aimRadius)
+	)
+end
+
+local function auraHitSpeed()
+	local minSpeed = math.max(config and config.MinHitSpeed or 5, 6)
+	local maxSpeed = config and config.MaxHitSpeed or 90
+	return math.clamp(maxSpeed - 8, minSpeed, maxSpeed)
+end
+
+local function getHands(ctrl)
+	local hands = {}
+	local right = ctrl.parts.RightHand
+	local left = ctrl.parts.LeftHand
+	if right and not (type(ctrl.grab) == "table" and ctrl.grab.Right) then
+		table.insert(hands, right)
+	end
+	if left and not (type(ctrl.grab) == "table" and ctrl.grab.Left) then
+		table.insert(hands, left)
+	end
+	return hands
+end
+
+local function strikeModel(ctrl, model, hands, now, cooldown, hitSpeed)
+	if type(ctrl.cooldowns) ~= "table" then
+		return
+	end
+	local climbing = type(ctrl.climbing) == "table" and ctrl.climbing[model] or 0
+	if climbing > now then
+		return
+	end
+	local cdTable = ctrl.cooldowns[model]
+	if not cdTable then
+		cdTable = {}
+		ctrl.cooldowns[model] = cdTable
+	end
+	for _, striker in hands do
+		local last = cdTable[striker.Name]
+		if not last or now - last >= cooldown then
+			local hitPart = pickBestHitPart(model, striker.Position)
+			if hitPart then
+				local delta = hitPart.Position - striker.Position
+				local direction = delta.Magnitude > 0.01 and delta.Unit or ctrl.parts.UpperTorso.CFrame.LookVector
+				cdTable[striker.Name] = now
+				pcall(ctrl.opts.onHit, {
+					part = striker,
+					target = hitPart,
+					character = model,
+					velocity = direction * hitSpeed,
+				})
+				break
+			end
+		end
+	end
+end
+
+RunService.Heartbeat:Connect(function()
+	if not state.killAura or jobBusy or moveActive then
+		return
+	end
+	local myChar = player.Character
+	local ctrl = playerController
+	if not myChar or type(ctrl) ~= "table" or ctrl.destroyed or ctrl.char ~= myChar or ctrl.state == "dead" or ctrl.driving then
+		return
+	end
+	if type(ctrl.opts) ~= "table" or type(ctrl.opts.onHit) ~= "function" or type(ctrl.parts) ~= "table" or type(ctrl.input) ~= "table" then
+		return
+	end
+	if myChar:GetAttribute("Unconscious") == true then
+		return
+	end
+	local myTorso = ctrl.parts.UpperTorso
+	if not myTorso or not (ctrl.parts.LeftHand or ctrl.parts.RightHand) then
+		return
+	end
+	local now = os.clock()
+	local hitSpeed = auraHitSpeed()
+	local fighters = collectFighters(myChar)
+	local nearestEnemy = nil
+	local nearestDist = aura.range
+	for _, entry in fighters do
+		local distance = (entry.root.Position - myTorso.Position).Magnitude
+		if distance <= aura.range then
+			local score = distance + (entry.unconscious and 3 or 0)
+			if not nearestEnemy or score < nearestDist then
+				nearestEnemy = entry.root
+				nearestDist = score
+			end
+		end
+	end
+	local manualGuard = ctrl.input.guardLeft or ctrl.input.guardRight
+	if nearestEnemy and not manualGuard then
+		aimToward(ctrl, nearestEnemy.Position)
+		if now - lastSwingAt >= aura.cooldown and type(ctrl.grab) == "table" then
+			local nextSide = lastSwingSide == "Left" and "Right" or "Left"
+			local fallbackSide = nextSide == "Left" and "Right" or "Left"
+			local chosen = nil
+			if not ctrl.grab[nextSide] then
+				chosen = nextSide
+			elseif not ctrl.grab[fallbackSide] then
+				chosen = fallbackSide
+			end
+			if chosen then
+				ctrl.input["thrust" .. chosen] = true
+				lastSwingSide = chosen
+				lastSwingAt = now
+			end
+		end
+	elseif not manualGuard and ctrl.input.aimTarget ~= nil then
+		ctrl.input.aimTarget = nil
+	end
+	local hands = getHands(ctrl)
+	if #hands == 0 then
+		return
+	end
+	for _, entry in fighters do
+		if (entry.root.Position - myTorso.Position).Magnitude <= aura.range + 2 then
+			strikeModel(ctrl, entry.model, hands, now, aura.cooldown, hitSpeed)
+		end
+	end
+end)
+
+local function hasIncomingStrike(myChar, myHead)
+	local seen = {}
+	local function check(model)
+		if not model or seen[model] or model == myChar then
+			return false
+		end
+		seen[model] = true
+		if not model:GetAttribute("HP_Ready") or model:GetAttribute("Unconscious") == true then
+			return false
+		end
+		local humanoid = model:FindFirstChildOfClass("Humanoid")
+		if not humanoid or humanoid.Health <= 0 then
+			return false
+		end
+		local torso = model:FindFirstChild("UpperTorso")
+		if not torso or (torso.Position - myHead.Position).Magnitude > GUARD_RANGE + 3 then
+			return false
+		end
+		for _, name in STRIKE_PARTS do
+			local limb = model:FindFirstChild(name)
+			if limb and limb:IsA("BasePart") then
+				local toHead = myHead.Position - limb.Position
+				local distance = toHead.Magnitude
+				local velocity = limb.AssemblyLinearVelocity
+				if distance <= GUARD_RANGE and distance > 0.01 and velocity.Magnitude >= 8 and velocity:Dot(toHead.Unit) > 4 then
+					return true
+				end
+			end
+		end
+		return false
+	end
+	for _, model in CollectionService:GetTagged(FIGHTER_TAG) do
+		if check(model) then
+			return true
+		end
+	end
+	for _, plr in Players:GetPlayers() do
+		if plr ~= player and plr.Character and check(plr.Character) then
+			return true
+		end
+	end
+	return false
+end
+
+local function guardStep(self)
+	if type(self) ~= "table" or self.char ~= player.Character or type(self.input) ~= "table" then
+		return
+	end
+	if not state.autoGuard then
+		if autoGuarding[self] then
+			self.input.guardLeft = false
+			self.input.guardRight = false
+			autoGuarding[self] = nil
+		end
+		return
+	end
+	if self.destroyed or self.state == "dead" or self.driving or self.char:GetAttribute("Unconscious") == true then
+		return
+	end
+	local head = type(self.parts) == "table" and self.parts.Head
+	local grabbing = type(self.grab) == "table" and (self.grab.Left or self.grab.Right)
+	if head and not grabbing and hasIncomingStrike(self.char, head) then
+		self.input.guardLeft = true
+		self.input.guardRight = true
+		self.highGuard = 1
+		self.guardStrike = 0
+		autoGuarding[self] = true
+	elseif autoGuarding[self] then
+		self.input.guardLeft = false
+		self.input.guardRight = false
+		autoGuarding[self] = nil
+	end
+end
+
+local function airStep(self)
+	if type(self) ~= "table" or self.char ~= player.Character or type(self.opts) ~= "table" then
+		return
+	end
+	local opts = self.opts
+	if state.airControl then
+		if airSaved[opts] == nil then
+			airSaved[opts] = { value = opts.airControl }
+		end
+		if opts.airControl ~= true then
+			if table.isfrozen(opts) then
+				pcall(setreadonly, opts, false)
+			end
+			opts.airControl = true
+		end
+	else
+		local entry = airSaved[opts]
+		if entry then
+			airSaved[opts] = nil
+			opts.airControl = entry.value
+		end
+	end
+end
+
 if controller and type(controller.receiveHit) == "function" then
 	local originalReceive = controller.receiveHit
 	controller.receiveHit = function(self, part, impulse, getUp, balance, velocity, localPosition)
@@ -555,11 +898,25 @@ if controller and type(controller.receiveHit) == "function" then
 	end
 end
 
+if controller and type(controller._detectBodyHits) == "function" then
+	local originalDetect = controller._detectBodyHits
+	controller._detectBodyHits = function(self, ...)
+		if state.noWallSlam and type(self) == "table" and self.char == player.Character then
+			return
+		end
+		return originalDetect(self, ...)
+	end
+end
+
 if controller and type(controller.step) == "function" then
 	local originalStep = controller.step
 	controller.step = function(self, ...)
 		if type(self) == "table" and self.char == player.Character then
 			playerController = self
+		end
+		if not moveActive then
+			pcall(airStep, self)
+			pcall(guardStep, self)
 		end
 		local before = type(self) == "table" and self.kickStart or nil
 		originalStep(self, ...)
@@ -1554,6 +1911,30 @@ local function addSlider(container, id, props, apply)
 	return entry.element
 end
 
+local function addDropdown(container, id, props, apply)
+	local entry = { kind = "dropdown", type = "string", value = props.Default, apply = apply }
+	entry.element = container:Dropdown({
+		Title = props.Title,
+		Desc = props.Desc,
+		Values = props.Values,
+		Value = props.Default,
+		Locked = props.Locked,
+		Callback = function(selected)
+			local name = type(selected) == "table" and selected.Title or selected
+			if type(name) ~= "string" then
+				return
+			end
+			entry.value = name
+			if not loading then
+				apply(name)
+			end
+		end,
+	})
+	controls[id] = entry
+	table.insert(controlOrder, id)
+	return entry.element
+end
+
 local function addTune(tab, title, desc, key, min, max, step, onChange)
 	return addSlider(tab, "tune_" .. key, {
 		Title = title,
@@ -1658,6 +2039,16 @@ addToggle(PlayerTab, "autoRespawn", "Auto Respawn", "Instant respawn on death or
 	state.autoRespawn = value
 end)
 
+addToggle(PlayerTab, "noWallSlam", "No Wall Slam", "Wall and object collisions do not hurt you", function(value)
+	state.noWallSlam = value
+	rebuildConfig()
+end)
+
+addToggle(PlayerTab, "autoGuard", "Auto High Guard Block", "Blocks incoming strikes with a high guard automatically", function(value)
+	state.autoGuard = value
+	rebuildConfig()
+end)
+
 addToggle(MovementTab, "noInertia", "No Slowdown", "Stop and start instantly, no sliding", function(value)
 	state.noInertia = value
 	rebuildConfig()
@@ -1692,12 +2083,16 @@ addToggle(MovementTab, "wallJump", "Infinite Wall Jump", "Jump off walls without
 	rebuildConfig()
 end)
 
+addToggle(MovementTab, "airControl", "Air Control", "Full directional control while airborne", function(value)
+	state.airControl = value
+end)
+
 addToggle(CombatTab, "noKnockback", "Anti Knockback", "Hits do not push you", function(value)
 	state.noKnockback = value
 end)
 
-addTune(CombatTab, "Hit Strength", "Punch strength multiplier, minimum is default", "hit", 1, 100, 0.5)
-addTune(CombatTab, "Slam Strength", "Slam strength multiplier, minimum is default", "slam", 1, 100, 0.5)
+addTune(CombatTab, "Hit Strength", "Punch strength multiplier, minimum is default", "hit", 1, 300, 0.5)
+addTune(CombatTab, "Slam Strength", "Slam strength multiplier, minimum is default", "slam", 1, 300, 0.5)
 
 local kickForceSlider = nil
 
@@ -1722,6 +2117,58 @@ kickForceSlider = addSlider(CombatTab, "kick_force", {
 end)
 
 setLocked(kickForceSlider, true)
+
+local auraElements = {}
+
+addToggle(CombatTab, "killAura", "Kill Aura", "Automatically attacks nearby enemies", function(value)
+	state.killAura = value
+	for _, element in auraElements do
+		setLocked(element, not value)
+	end
+	if not value then
+		pcall(function()
+			playerController.input.aimTarget = nil
+		end)
+	end
+end)
+
+table.insert(auraElements, addSlider(CombatTab, "aura_range", {
+	Title = "Range",
+	Desc = "Attack and detection radius",
+	Step = 0.5,
+	Min = 3,
+	Max = 30,
+	Default = 10.5,
+	Locked = true,
+}, function(value)
+	aura.range = value
+end))
+
+table.insert(auraElements, addSlider(CombatTab, "aura_cooldown", {
+	Title = "Attack Cooldown",
+	Desc = "Delay between each aura hit in seconds",
+	Step = 0.01,
+	Min = 0.05,
+	Max = 1,
+	Default = 0.13,
+	Locked = true,
+}, function(value)
+	aura.cooldown = value
+end))
+
+table.insert(auraElements, addDropdown(CombatTab, "aura_part", {
+	Title = "Priority Target Part",
+	Desc = "Body part the aura hits first",
+	Values = { "Head", "UpperTorso", "LowerTorso" },
+	Default = "Head",
+	Locked = true,
+}, function(value)
+	aura.part = value
+end))
+
+for _, element in auraElements do
+	setLocked(element, true)
+end
 
 addToggle(GrabTab, "grabCooldown", "No Grab Cooldown", "Grab again right away", function(value)
 	state.grabCooldown = value
@@ -1768,8 +2215,11 @@ local ShortcutsSection = FunTab:Section({
 	Opened = true,
 })
 
+local shortcutButtons = {}
+
 for index, move in MOVES do
 	local button = createShortcut(move.name, move.run, index)
+	shortcutButtons[move.name] = button
 	addToggle(ShortcutsSection, "shortcut_" .. index, move.name, "Draggable button on screen", function(value)
 		button.Visible = value
 	end)
@@ -1952,6 +2402,9 @@ local grabCounter = 100
 local selectedTarget = "All"
 local jobId = 0
 local loopActive = false
+local freezeActive = false
+local freezeToggle = nil
+local loopToggle = nil
 local friendCache = {}
 local playerDropdown = nil
 local labelToName = {}
@@ -2194,15 +2647,37 @@ local function prepareAction()
 	rebuildConfig()
 end
 
-local function startJob(runner)
+local homeCF = nil
+
+local function goHome()
+	local cf = homeCF
+	homeCF = nil
+	local char = player.Character
+	if cf and char and char.Parent then
+		char:PivotTo(cf)
+		for _, part in char:GetDescendants() do
+			if part:IsA("BasePart") then
+				part.AssemblyLinearVelocity = Vector3.zero
+				part.AssemblyAngularVelocity = Vector3.zero
+			end
+		end
+	end
+end
+
+local function startJob(runner, returnHome)
 	jobId += 1
 	local token = jobId
+	local startChar = player.Character
+	homeCF = returnHome and startChar and startChar.Parent and startChar:GetPivot() or nil
 	releaseGrab()
 	prepareAction()
+	jobBusy = true
 	task.spawn(function()
 		pcall(runner, token)
 		if isCurrent(token) then
+			jobBusy = false
 			releaseGrab()
+			goHome()
 			state.actionGrab = false
 			restoreControls()
 			rebuildConfig()
@@ -2212,7 +2687,9 @@ end
 
 local function stopJob()
 	jobId += 1
+	jobBusy = false
 	releaseGrab()
+	goHome()
 	state.actionGrab = false
 	restoreControls()
 	rebuildConfig()
@@ -2283,49 +2760,24 @@ local function killTarget(token, plr, limit)
 		if not targetValid(plr, target) then
 			break
 		end
-		local char, held = latch(token, plr)
-		if not char then
-			if not isCurrent(token) then
-				return
-			end
-			releaseGrab()
-			task.wait(0.2)
-		else
-			local watcher = holdWatcher(held)
-			local function active()
-				return isCurrent(token)
-					and targetValid(plr, held)
-					and aliveChar(char)
-					and os.clock() - started < limit
-					and watcher()
-			end
-			local function drive(velocity, duration, parts)
-				local t0 = os.clock()
-				while active() and os.clock() - t0 < duration do
-					for _, part in parts do
-						part.AssemblyLinearVelocity = velocity
-					end
-					RunService.Heartbeat:Wait()
-				end
-			end
-			while active() do
-				local parts = {}
-				for _, part in char:GetDescendants() do
-					if part:IsA("BasePart") and not part.Anchored then
-						table.insert(parts, part)
-					end
-				end
-				drive(Vector3.new(0, KILL_UP, 0), 0.35, parts)
-				drive(Vector3.new(0, KILL_DOWN, 0), 0.25, parts)
-			end
-			if isCurrent(token) then
-				releaseGrab()
-				task.wait(0.1)
-			end
+		if not waitLocal(token) then
+			return
 		end
-	end
-	if isCurrent(token) then
-		releaseGrab()
+		local char = player.Character
+		local ctrl = playerController
+		local torso = target:FindFirstChild("UpperTorso")
+		if char and torso and type(ctrl) == "table" and type(ctrl.opts) == "table" and type(ctrl.opts.onHit) == "function" and type(ctrl.parts) == "table" then
+			local position = (torso.CFrame * CFrame.new(0, 0, 2.5)).Position
+			char:PivotTo(CFrame.lookAt(position, Vector3.new(torso.Position.X, position.Y, torso.Position.Z)))
+			for _, part in char:GetDescendants() do
+				if part:IsA("BasePart") then
+					part.AssemblyLinearVelocity = Vector3.zero
+					part.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+			pcall(strikeModel, ctrl, target, getHands(ctrl), os.clock(), KILL_COOLDOWN, auraHitSpeed())
+		end
+		RunService.Heartbeat:Wait()
 	end
 end
 
@@ -2400,6 +2852,67 @@ local function bringTarget(token, plr)
 			if isCurrent(token) then
 				releaseGrab()
 				if not delivered then
+					task.wait(0.1)
+				end
+			end
+		end
+	end
+	if isCurrent(token) then
+		releaseGrab()
+	end
+end
+
+local FREEZE_HEIGHT = 40
+
+local function freezeTarget(token, plr)
+	while isCurrent(token) and plr.Parent == Players do
+		if not waitLocal(token) then
+			return
+		end
+		if not targetValid(plr, plr.Character) then
+			task.wait(0.3)
+		else
+			local char, held = latch(token, plr)
+			if not char then
+				if not isCurrent(token) then
+					return
+				end
+				releaseGrab()
+				task.wait(0.2)
+			else
+				local startCF = char:GetPivot()
+				local startPos = startCF.Position
+				local rotation = startCF.Rotation
+				local topPos = startPos + Vector3.new(0, FREEZE_HEIGHT, 0)
+				local watcher = holdWatcher(held)
+				local function active()
+					return isCurrent(token) and aliveChar(char) and targetValid(plr, held) and watcher()
+				end
+				local function place(position)
+					char:PivotTo(CFrame.new(position) * rotation)
+					for _, part in char:GetDescendants() do
+						if part:IsA("BasePart") then
+							part.AssemblyLinearVelocity = Vector3.zero
+							part.AssemblyAngularVelocity = Vector3.zero
+						end
+					end
+				end
+				local duration = FREEZE_HEIGHT / BRING_RISE
+				local t0 = os.clock()
+				while active() do
+					local alpha = (os.clock() - t0) / duration
+					if alpha >= 1 then
+						break
+					end
+					place(startPos:Lerp(topPos, smooth(alpha)))
+					RunService.Heartbeat:Wait()
+				end
+				while active() do
+					place(topPos)
+					RunService.Heartbeat:Wait()
+				end
+				if isCurrent(token) then
+					releaseGrab()
 					task.wait(0.1)
 				end
 			end
@@ -2486,13 +2999,22 @@ Players.PlayerRemoving:Connect(function(plr)
 	refreshPlayers(plr)
 end)
 
-PlayersTab:Toggle({
+loopToggle = PlayersTab:Toggle({
 	Title = "LoopKill",
 	Desc = "Keeps killing the target nonstop",
 	Value = false,
 	Callback = function(value)
 		if value then
 			if loopActive then
+				return
+			end
+			if freezeActive then
+				notify("Error", "Turn off Freeze first")
+				task.defer(function()
+					pcall(function()
+						loopToggle:Set(false)
+					end)
+				end)
 				return
 			end
 			loopActive = true
@@ -2502,9 +3024,49 @@ PlayersTab:Toggle({
 						task.wait(0.5)
 					end
 				end
-			end)
+			end, true)
 		elseif loopActive then
 			loopActive = false
+			stopJob()
+		end
+	end,
+})
+
+freezeToggle = PlayersTab:Toggle({
+	Title = "Freeze",
+	Desc = "Lifts the target up and holds them in the air",
+	Value = false,
+	Callback = function(value)
+		if value then
+			if freezeActive then
+				return
+			end
+			local plr = nil
+			if loopActive then
+				notify("Error", "Turn off LoopKill first")
+			else
+				plr = singleTarget("Freeze")
+			end
+			if not plr then
+				task.defer(function()
+					pcall(function()
+						freezeToggle:Set(false)
+					end)
+				end)
+				return
+			end
+			freezeActive = true
+			startJob(function(token)
+				freezeTarget(token, plr)
+				if isCurrent(token) and freezeActive then
+					freezeActive = false
+					pcall(function()
+						freezeToggle:Set(false)
+					end)
+				end
+			end, true)
+		elseif freezeActive then
+			freezeActive = false
 			stopJob()
 		end
 	end,
@@ -2514,15 +3076,15 @@ PlayersTab:Button({
 	Title = "Kill",
 	Desc = "Kill the target once",
 	Callback = function()
-		if loopActive then
-			notify("Error", "Turn off LoopKill first")
+		if loopActive or freezeActive then
+			notify("Error", "Turn off LoopKill and Freeze first")
 			return
 		end
 		startJob(function(token)
 			if not killPass(token) and isCurrent(token) then
 				notify("Kill", "No valid targets")
 			end
-		end)
+		end, true)
 	end,
 })
 
@@ -2530,8 +3092,8 @@ PlayersTab:Button({
 	Title = "Bring",
 	Desc = "Carry the target to where you stand",
 	Callback = function()
-		if loopActive then
-			notify("Error", "Turn off LoopKill first")
+		if loopActive or freezeActive then
+			notify("Error", "Turn off LoopKill and Freeze first")
 			return
 		end
 		local plr = singleTarget("Bring")
@@ -2567,8 +3129,13 @@ local function saveConfig()
 	for _, id in controlOrder do
 		values[id] = controls[id].value
 	end
+	local positions = {}
+	for name, button in shortcutButtons do
+		positions[name] = { x = button.Position.X.Offset, y = button.Position.Y.Offset }
+	end
 	local payload = {
 		values = values,
+		positions = positions,
 		theme = WindUI:GetCurrentTheme(),
 	}
 	local ok = pcall(function()
@@ -2614,16 +3181,20 @@ local function loadConfig()
 	end
 	local values = type(data.values) == "table" and data.values or {}
 	loading = true
-	for _, kind in { "slider", "toggle" } do
+	for _, kind in { "slider", "dropdown", "toggle" } do
 		for _, id in controlOrder do
 			local entry = controls[id]
 			local value = values[id]
 			if entry.kind == kind and value ~= nil and type(value) == entry.type then
-				if kind == "slider" then
+				if kind ~= "toggle" then
 					setLocked(entry.element, false)
 				end
 				pcall(function()
-					entry.element:Set(value)
+					if kind == "dropdown" then
+						entry.element:Select(value)
+					else
+						entry.element:Set(value)
+					end
 				end)
 				entry.value = value
 				pcall(entry.apply, value)
@@ -2636,6 +3207,17 @@ local function loadConfig()
 	setLocked(speedSlider, not state.upgrades)
 	setLocked(jumpSlider, not state.upgrades)
 	setLocked(grabCooldownSlider, not state.upgrades)
+	for _, element in auraElements do
+		setLocked(element, not state.killAura)
+	end
+	if type(data.positions) == "table" then
+		for name, button in shortcutButtons do
+			local position = data.positions[name]
+			if type(position) == "table" and type(position.x) == "number" and type(position.y) == "number" then
+				button.Position = UDim2.fromOffset(position.x, position.y)
+			end
+		end
+	end
 	if type(data.theme) == "string" and WindUI:GetThemes()[data.theme] then
 		WindUI:SetTheme(data.theme)
 		pcall(function()
