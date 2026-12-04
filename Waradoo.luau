@@ -54,6 +54,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local HttpService = game:GetService("HttpService")
+local CollectionService = game:GetService("CollectionService")
 
 local player = Players.LocalPlayer
 
@@ -89,6 +90,7 @@ local TILT_LIMIT = 0.97
 local GAIN = 12
 local MAX_SPEED = 14
 local DRAG_THRESHOLD = 10
+local KICK_RANGE = 14
 local CONFIG_FOLDER = "Half Punch Hub"
 local CONFIG_FILE = CONFIG_FOLDER .. "/Config.json"
 local CREDITS_USER_ID = 9398837022
@@ -107,6 +109,7 @@ local state = {
 	noSlowdown = false,
 	getUp = false,
 	wallJump = false,
+	kickForce = false,
 }
 
 local tune = {
@@ -130,6 +133,7 @@ local tune = {
 	handResp = 0,
 	liftBoost = 1,
 	slip = 0,
+	kickForce = 90,
 }
 
 local GRAB_SCALES = {
@@ -187,6 +191,7 @@ local moveActive = false
 local slick = {}
 local slickBase = {}
 local slickLevel = {}
+local kickActive = setmetatable({}, { __mode = "k" })
 
 local function smooth(x)
 	x = math.clamp(x, 0, 1)
@@ -473,6 +478,59 @@ local function extraStep(self)
 	end
 end
 
+local function nearestFighter(self)
+	local root = self.parts.LowerTorso
+	local best = nil
+	local bestDist = KICK_RANGE
+	for _, char in CollectionService:GetTagged("HP_Fighter") do
+		if char ~= self.char then
+			local torso = char:FindFirstChild("UpperTorso")
+			local humanoid = char:FindFirstChildOfClass("Humanoid")
+			if torso and humanoid and humanoid.Health > 0 then
+				local distance = (torso.Position - root.Position).Magnitude
+				if distance < bestDist then
+					best = torso
+					bestDist = distance
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function kickStep(self, before)
+	if type(self) ~= "table" or type(self.parts) ~= "table" or type(self.lastVel) ~= "table" then
+		return
+	end
+	if self.kickStart ~= before then
+		kickActive[self] = self.kickStart
+	end
+	local started = kickActive[self]
+	if not started then
+		return
+	end
+	local elapsed = os.clock() - started
+	if elapsed > 0.45 then
+		kickActive[self] = nil
+		return
+	end
+	if elapsed < 0.12 then
+		return
+	end
+	local root = self.parts.LowerTorso
+	local target = nearestFighter(self)
+	local direction
+	if target then
+		direction = (target.Position - root.Position).Unit
+	else
+		direction = CFrame.Angles(0, self.yaw, 0).LookVector
+	end
+	local side = self.kickSide
+	for _, name in { side .. "Foot", side .. "LowerLeg" } do
+		self.lastVel[name] = direction * tune.kickForce
+	end
+end
+
 if controller and type(controller.receiveHit) == "function" then
 	local originalReceive = controller.receiveHit
 	controller.receiveHit = function(self, part, impulse, getUp, balance, velocity, localPosition)
@@ -489,7 +547,11 @@ end
 if controller and type(controller.step) == "function" then
 	local originalStep = controller.step
 	controller.step = function(self, ...)
+		local before = type(self) == "table" and self.kickStart or nil
 		originalStep(self, ...)
+		if state.kickForce and not moveActive then
+			pcall(kickStep, self, before)
+		end
 		pcall(extraStep, self)
 	end
 end
@@ -1608,6 +1670,30 @@ end)
 
 addTune(CombatTab, "Hit Strength", "Punch strength multiplier, minimum is default", "hit", 1, 15, 0.5)
 addTune(CombatTab, "Slam Strength", "Slam strength multiplier, minimum is default", "slam", 1, 15, 0.5)
+
+local kickForceSlider = nil
+
+addToggle(CombatTab, "kickForce", "Kick Force", "Unlocks the Force slider and boosts your kick", function(value)
+	state.kickForce = value
+	setLocked(kickForceSlider, not value)
+	if not value then
+		table.clear(kickActive)
+	end
+end)
+
+kickForceSlider = addSlider(CombatTab, "kick_force", {
+	Title = "Force",
+	Desc = "Kick power, 90 is the base boost",
+	Step = 5,
+	Min = 10,
+	Max = 300,
+	Default = 90,
+	Locked = true,
+}, function(value)
+	tune.kickForce = value
+end)
+
+setLocked(kickForceSlider, true)
 
 addToggle(GrabTab, "grabCooldown", "No Grab Cooldown", "Grab again right away", function(value)
 	state.grabCooldown = value
