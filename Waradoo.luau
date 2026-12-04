@@ -115,6 +115,7 @@ local state = {
 	autoGuard = false,
 	airControl = false,
 	saferGrab = false,
+	antiGrab = false,
 	grabKill = false,
 	actionGrab = false,
 }
@@ -202,6 +203,9 @@ local kickActive = setmetatable({}, { __mode = "k" })
 local playerController = nil
 local jobBusy = false
 local saferActive = false
+local grabbedActive = false
+local armHitting = false
+local armLast = setmetatable({}, { __mode = "k" })
 local autoGuarding = setmetatable({}, { __mode = "k" })
 local airSaved = setmetatable({}, { __mode = "k" })
 local aura = { range = 10.5, cooldown = 0.13, part = "Head" }
@@ -724,7 +728,7 @@ local function strikeModel(ctrl, model, hands, now, cooldown, hitSpeed)
 end
 
 RunService.Heartbeat:Connect(function()
-	if not state.killAura or jobBusy or moveActive or saferActive then
+	if not state.killAura or jobBusy or moveActive or saferActive or grabbedActive then
 		return
 	end
 	local myChar = player.Character
@@ -785,6 +789,118 @@ RunService.Heartbeat:Connect(function()
 	for _, entry in fighters do
 		if (entry.root.Position - myTorso.Position).Magnitude <= aura.range + 2 then
 			strikeModel(ctrl, entry.model, hands, now, aura.cooldown, hitSpeed)
+		end
+	end
+end)
+
+local ARM_PARTS = {
+	Left = { "LeftHand", "LeftLowerArm", "LeftUpperArm" },
+	Right = { "RightHand", "RightLowerArm", "RightUpperArm" },
+}
+local ARM_HIT_SPEED = 45
+local ARM_COOLDOWN = 0.15
+local GRAB_NEAR = 8
+
+local function touchesChar(root, myChar)
+	local function check(obj)
+		for _, prop in { "Attachment0", "Attachment1", "Part0", "Part1" } do
+			local ok, value = pcall(function()
+				return obj[prop]
+			end)
+			if ok and typeof(value) == "Instance" and value:IsDescendantOf(myChar) then
+				return true
+			end
+		end
+		return false
+	end
+	if check(root) then
+		return true
+	end
+	for _, obj in root:GetDescendants() do
+		if check(obj) then
+			return true
+		end
+	end
+	return false
+end
+
+local function gripSides(model, myChar, myTorso)
+	local sides = {}
+	for _, side in { "Left", "Right" } do
+		local hand = model:FindFirstChild(side .. "Hand")
+		if hand then
+			for _, child in hand:GetChildren() do
+				if child:FindFirstChild("Lift") then
+					if touchesChar(child, myChar) or (hand.Position - myTorso.Position).Magnitude <= GRAB_NEAR then
+						sides[side] = true
+						break
+					end
+				end
+			end
+		end
+	end
+	return sides
+end
+
+local function strikeArm(ctrl, model, side, hands, now, speed)
+	local record = armLast[model]
+	if not record then
+		record = {}
+		armLast[model] = record
+	end
+	if record[side] and now - record[side] < ARM_COOLDOWN then
+		return
+	end
+	for _, striker in hands do
+		for _, name in ARM_PARTS[side] do
+			local part = model:FindFirstChild(name)
+			if part and part:IsA("BasePart") and (part.Position - striker.Position).Magnitude <= 6.8 then
+				local delta = part.Position - striker.Position
+				local direction = delta.Magnitude > 0.01 and delta.Unit or ctrl.parts.UpperTorso.CFrame.LookVector
+				record[side] = now
+				armHitting = true
+				pcall(ctrl.opts.onHit, {
+					part = striker,
+					target = part,
+					character = model,
+					velocity = direction * speed,
+				})
+				armHitting = false
+				return
+			end
+		end
+	end
+end
+
+RunService.Heartbeat:Connect(function()
+	grabbedActive = false
+	if not state.antiGrab or moveActive then
+		return
+	end
+	local myChar = player.Character
+	local ctrl = playerController
+	if not myChar or type(ctrl) ~= "table" or ctrl.destroyed or ctrl.char ~= myChar or ctrl.state == "dead" or ctrl.driving then
+		return
+	end
+	if type(ctrl.opts) ~= "table" or type(ctrl.opts.onHit) ~= "function" or type(ctrl.parts) ~= "table" then
+		return
+	end
+	local myTorso = ctrl.parts.UpperTorso
+	if not myTorso then
+		return
+	end
+	local now = os.clock()
+	local minSpeed = config and config.MinHitSpeed or 5
+	local maxSpeed = config and config.MaxHitSpeed or 90
+	local speed = math.clamp(ARM_HIT_SPEED, minSpeed, maxSpeed)
+	local hands = getHands(ctrl)
+	for _, entry in collectFighters(myChar) do
+		local sides = gripSides(entry.model, myChar, myTorso)
+		for side in sides do
+			grabbedActive = true
+			if entry.model:GetAttribute("Broken_" .. side .. "Arm") ~= true and #hands > 0 then
+				strikeArm(ctrl, entry.model, side, hands, now, speed)
+			end
 		end
 	end
 end)
@@ -1179,7 +1295,7 @@ if hookmetamethod and getnamecallmethod then
 		local old
 		old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
 			if getnamecallmethod() == "FireServer" then
-				local hitScale = saferActive and 1 or tune.hit
+				local hitScale = (saferActive or armHitting) and 1 or tune.hit
 				local slamScale = saferActive and 1 or tune.slam
 				if changed(hitScale, 1) and self == hitRemote then
 					local part, target, velocity = ...
@@ -2196,6 +2312,13 @@ addToggle(GrabTab, "foreverGrab", "Forever Grab", "Grab holds much longer and re
 	state.foreverGrab = value
 	rebuildConfig()
 	refresh()
+end)
+
+addToggle(GrabTab, "antiGrab", "Anti Grab", "When someone grabs you, Kill Aura stops hitting others and breaks the arms that hold you", function(value)
+	state.antiGrab = value
+	if not value then
+		grabbedActive = false
+	end
 end)
 
 addTune(GrabTab, "Arm G", "Fighter arm strength multiplier", "armG", 1, 30, 0.5, rebuildConfig)
