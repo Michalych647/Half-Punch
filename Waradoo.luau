@@ -114,6 +114,7 @@ local state = {
 	noWallSlam = false,
 	autoGuard = false,
 	airControl = false,
+	saferGrab = false,
 	grabKill = false,
 	actionGrab = false,
 }
@@ -200,6 +201,7 @@ local slickLevel = {}
 local kickActive = setmetatable({}, { __mode = "k" })
 local playerController = nil
 local jobBusy = false
+local saferActive = false
 local autoGuarding = setmetatable({}, { __mode = "k" })
 local airSaved = setmetatable({}, { __mode = "k" })
 local aura = { range = 10.5, cooldown = 0.13, part = "Head" }
@@ -722,7 +724,7 @@ local function strikeModel(ctrl, model, hands, now, cooldown, hitSpeed)
 end
 
 RunService.Heartbeat:Connect(function()
-	if not state.killAura or jobBusy or moveActive then
+	if not state.killAura or jobBusy or moveActive or saferActive then
 		return
 	end
 	local myChar = player.Character
@@ -913,6 +915,8 @@ if controller and type(controller.step) == "function" then
 	controller.step = function(self, ...)
 		if type(self) == "table" and self.char == player.Character then
 			playerController = self
+			local grab = type(self.grab) == "table" and self.grab
+			saferActive = state.saferGrab and grab and (grab.Left or grab.Right) and true or false
 		end
 		if not moveActive then
 			pcall(airStep, self)
@@ -1175,15 +1179,17 @@ if hookmetamethod and getnamecallmethod then
 		local old
 		old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
 			if getnamecallmethod() == "FireServer" then
-				if changed(tune.hit, 1) and self == hitRemote then
+				local hitScale = saferActive and 1 or tune.hit
+				local slamScale = saferActive and 1 or tune.slam
+				if changed(hitScale, 1) and self == hitRemote then
 					local part, target, velocity = ...
 					if typeof(velocity) == "Vector3" then
-						return old(self, part, target, velocity * tune.hit)
+						return old(self, part, target, velocity * hitScale)
 					end
-				elseif changed(tune.slam, 1) and self == slamRemote then
+				elseif changed(slamScale, 1) and self == slamRemote then
 					local part, impulse, position = ...
 					if type(impulse) == "number" then
-						return old(self, part, impulse * tune.slam, position)
+						return old(self, part, impulse * slamScale, position)
 					end
 				elseif state.unbreakable and self == bodyHitRemote then
 					return
@@ -2042,6 +2048,17 @@ end)
 addToggle(PlayerTab, "noWallSlam", "No Wall Slam", "Wall and object collisions do not hurt you", function(value)
 	state.noWallSlam = value
 	rebuildConfig()
+end)
+
+addToggle(PlayerTab, "saferGrab", "Safer Grab", "While grabbing, Kill Aura turns off and Hit and Slam Strength drop to minimum, then return when you let go", function(value)
+	state.saferGrab = value
+	if not value then
+		saferActive = false
+	end
+end)
+
+player.CharacterAdded:Connect(function()
+	saferActive = false
 end)
 
 addToggle(PlayerTab, "autoGuard", "Auto High Guard Block", "Blocks incoming strikes with a high guard automatically", function(value)
