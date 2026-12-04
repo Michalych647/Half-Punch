@@ -110,6 +110,8 @@ local state = {
 	getUp = false,
 	wallJump = false,
 	kickForce = false,
+	grabKill = false,
+	actionGrab = false,
 }
 
 local tune = {
@@ -348,6 +350,14 @@ local function rebuildConfig()
 		end
 		if type(config.GrabFighterMaxTime) == "number" then
 			setConfig("GrabFighterMaxTime", math.huge)
+		end
+	end
+	if state.actionGrab then
+		if type(config.GrabBreakDistance) == "number" then
+			setConfig("GrabBreakDistance", math.huge)
+		end
+		if type(config.GrabBreakTime) == "number" then
+			setConfig("GrabBreakTime", math.huge)
 		end
 	end
 	for _, pair in GRAB_SCALES do
@@ -1556,6 +1566,15 @@ local function addTune(tab, title, desc, key, min, max, step, onChange)
 	end)
 end
 
+local function addTuneToggle(tab, title, desc, key, onChange)
+	return addToggle(tab, "tune_" .. key, title, desc, function(value)
+		tune[key] = value and 1 or 0
+		if onChange then
+			onChange()
+		end
+	end)
+end
+
 local Window = WindUI:CreateWindow({
 	Title = "MichalychHub",
 	Icon = "swords",
@@ -1565,6 +1584,11 @@ local Window = WindUI:CreateWindow({
 local PlayerTab = Window:Tab({
 	Title = "Player",
 	Icon = "user",
+})
+
+local PlayersTab = Window:Tab({
+	Title = "Players",
+	Icon = "crosshair",
 })
 
 local MovementTab = Window:Tab({
@@ -1630,7 +1654,7 @@ addToggle(PlayerTab, "autoRespawn", "Auto Respawn", "Instant respawn on death or
 	state.autoRespawn = value
 end)
 
-addToggle(MovementTab, "noInertia", "No Inertia", "Stop and start instantly, no sliding", function(value)
+addToggle(MovementTab, "noInertia", "No Slowdown", "Stop and start instantly, no sliding", function(value)
 	state.noInertia = value
 	rebuildConfig()
 end)
@@ -1668,8 +1692,8 @@ addToggle(CombatTab, "noKnockback", "Anti Knockback", "Hits do not push you", fu
 	state.noKnockback = value
 end)
 
-addTune(CombatTab, "Hit Strength", "Punch strength multiplier, minimum is default", "hit", 1, 15, 0.5)
-addTune(CombatTab, "Slam Strength", "Slam strength multiplier, minimum is default", "slam", 1, 15, 0.5)
+addTune(CombatTab, "Hit Strength", "Punch strength multiplier, minimum is default", "hit", 1, 100, 0.5)
+addTune(CombatTab, "Slam Strength", "Slam strength multiplier, minimum is default", "slam", 1, 100, 0.5)
 
 local kickForceSlider = nil
 
@@ -1717,13 +1741,13 @@ addTune(GrabTab, "Slam Window", "Slam window multiplier", "slamWindow", 1, 10, 0
 addTune(GrabTab, "Arm Force", "Arm force multiplier", "armForce", 1, 10, 0.5, rebuildConfig)
 addTune(GrabTab, "Arm Max Velocity", "Arm speed multiplier", "armVel", 1, 10, 0.5, rebuildConfig)
 addTune(GrabTab, "Grab Upgrade Boost", "Grab upgrade multiplier", "grabUpgrade", 1, 30, 0.5, rebuildConfig)
-addTune(GrabTab, "Grab Strength", "Minimum grab strength, 0 is default", "grabStrength", 0, 1, 0.05, rebuildConfig)
-addTune(GrabTab, "One Hand Lift", "Minimum one hand lift, 0 is default", "oneHand", 0, 1, 0.05, rebuildConfig)
+addTuneToggle(GrabTab, "Grab Strength", "Minimum grab strength", "grabStrength", rebuildConfig)
+addTuneToggle(GrabTab, "One Hand Lift", "Minimum one hand lift", "oneHand", rebuildConfig)
 addTune(GrabTab, "Hand Force", "Minimum hand force, 0 is default", "handForce", 0, 160, 5)
 addTune(GrabTab, "Hand Velocity", "Minimum hand speed, 0 is default", "handVel", 0, 240, 5)
 addTune(GrabTab, "Hand Responsiveness", "Minimum hand responsiveness, 0 is default", "handResp", 0, 400, 10)
 addTune(GrabTab, "Lift Force Boost", "Lift force multiplier", "liftBoost", 1, 4, 0.1)
-addTune(GrabTab, "Grabbed Slipperiness", "Grabbed players slide easier, 0 is default", "slip", 0, 1, 0.05)
+addTuneToggle(GrabTab, "Grabbed Slipperiness", "Grabbed players slide easier", "slip")
 
 for _, move in MOVES do
 	FunTab:Button({
@@ -1907,6 +1931,445 @@ local function notify(title, content)
 		})
 	end)
 end
+
+local KILL_UP = 55
+local KILL_DOWN = -140
+local KILL_LIMIT = 30
+local BRING_HEIGHT = 80
+local BRING_RISE = 25
+local BRING_SPEED = 30
+local BRING_LOWER = 15
+
+local grabRemote = remotes:FindFirstChild("Grab")
+local grabCounter = 100
+local selectedTarget = "All"
+local jobId = 0
+local loopActive = false
+local friendCache = {}
+local playerDropdown = nil
+
+local function isCurrent(token)
+	return token == jobId
+end
+
+local function aliveChar(char)
+	if not char or not char.Parent then
+		return false
+	end
+	local humanoid = char:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then
+		return false
+	end
+	if char:GetAttribute("Unconscious") == true then
+		return false
+	end
+	return char:FindFirstChild("UpperTorso") ~= nil
+end
+
+local function targetValid(plr, char)
+	return char ~= nil and plr.Parent == Players and plr.Character == char and aliveChar(char)
+end
+
+local function isMulti()
+	return selectedTarget == "All" or selectedTarget == "Nonfriends"
+end
+
+local function isFriend(plr)
+	local cached = friendCache[plr.UserId]
+	if cached == nil then
+		local ok, result = pcall(function()
+			return player:IsFriendsWith(plr.UserId)
+		end)
+		cached = ok and result == true
+		friendCache[plr.UserId] = cached
+	end
+	return cached
+end
+
+local function findPlayer(name)
+	local plr = Players:FindFirstChild(name)
+	if plr and plr:IsA("Player") and plr ~= player then
+		return plr
+	end
+	return nil
+end
+
+local function gatherTargets()
+	local list = {}
+	if isMulti() then
+		for _, plr in Players:GetPlayers() do
+			if plr ~= player and (selectedTarget == "All" or not isFriend(plr)) then
+				table.insert(list, plr)
+			end
+		end
+	else
+		local plr = findPlayer(selectedTarget)
+		if plr then
+			table.insert(list, plr)
+		end
+	end
+	return list
+end
+
+local function releaseGrab()
+	if not grabRemote then
+		grabRemote = remotes:FindFirstChild("Grab")
+	end
+	if grabRemote then
+		grabRemote:FireServer("Left", nil)
+		grabRemote:FireServer("Right", nil)
+	end
+end
+
+local function grabSide(side, hand, torso)
+	grabCounter += 1
+	grabRemote:FireServer(side, hand, torso, torso.Position, grabCounter)
+end
+
+local function setControl(id, value)
+	local entry = controls[id]
+	if not entry or entry.value == value then
+		return
+	end
+	loading = true
+	pcall(function()
+		entry.element:Set(value)
+	end)
+	loading = false
+	entry.value = value
+	pcall(entry.apply, value)
+end
+
+local GRAB_RESET = {
+	{ "tune_armG", 1 },
+	{ "tune_liftStrength", 1 },
+	{ "tune_maxStrength", 1 },
+	{ "tune_fighterVel", 1 },
+	{ "tune_carryVel", 1 },
+	{ "tune_riseSpeed", 1 },
+	{ "tune_lead", 1 },
+	{ "tune_slamWindow", 1 },
+	{ "tune_armForce", 1 },
+	{ "tune_armVel", 1 },
+	{ "tune_grabUpgrade", 1 },
+	{ "tune_grabStrength", false },
+	{ "tune_oneHand", false },
+	{ "tune_handForce", 0 },
+	{ "tune_handVel", 0 },
+	{ "tune_handResp", 0 },
+	{ "tune_liftBoost", 1 },
+	{ "tune_slip", false },
+}
+
+local function prepareAction()
+	setControl("unbreakable", true)
+	setControl("knockout", true)
+	setControl("noKnockback", true)
+	setControl("tune_hit", 1)
+	setControl("tune_slam", 1)
+	for _, pair in GRAB_RESET do
+		setControl(pair[1], pair[2])
+	end
+	setControl("antiRagdoll", false)
+	setControl("noSlowdown", false)
+	setControl("noInertia", false)
+	state.actionGrab = true
+	rebuildConfig()
+end
+
+local function startJob(runner)
+	jobId += 1
+	local token = jobId
+	releaseGrab()
+	prepareAction()
+	task.spawn(function()
+		pcall(runner, token)
+		if isCurrent(token) then
+			releaseGrab()
+			state.actionGrab = false
+			rebuildConfig()
+		end
+	end)
+end
+
+local function stopJob()
+	jobId += 1
+	releaseGrab()
+	state.actionGrab = false
+	rebuildConfig()
+end
+
+local function waitLocal(token)
+	while isCurrent(token) and not aliveChar(player.Character) do
+		task.wait(0.2)
+	end
+	return isCurrent(token)
+end
+
+local function latch(token, plr)
+	if not waitLocal(token) then
+		return nil
+	end
+	local char = player.Character
+	local target = plr.Character
+	if not targetValid(plr, target) or not grabRemote then
+		return nil
+	end
+	local torso = target.UpperTorso
+	char:PivotTo(torso.CFrame * CFrame.new(0, 0, 1.5))
+	task.wait(0.15)
+	local left = char:FindFirstChild("LeftHand")
+	local right = char:FindFirstChild("RightHand")
+	if not isCurrent(token) or not (left and right) or not targetValid(plr, target) then
+		return nil
+	end
+	grabSide("Left", left, torso)
+	grabSide("Right", right, torso)
+	task.wait(0.4)
+	if not isCurrent(token) then
+		return nil
+	end
+	return char, target
+end
+
+local function killTarget(token, plr, limit)
+	local char, target = latch(token, plr)
+	if not char then
+		if isCurrent(token) then
+			releaseGrab()
+		end
+		return
+	end
+	local started = os.clock()
+	local function active()
+		return isCurrent(token) and targetValid(plr, target) and aliveChar(char) and os.clock() - started < limit
+	end
+	local function drive(velocity, duration, parts)
+		local t0 = os.clock()
+		while active() and os.clock() - t0 < duration do
+			for _, part in parts do
+				part.AssemblyLinearVelocity = velocity
+			end
+			RunService.Heartbeat:Wait()
+		end
+	end
+	while active() do
+		local parts = {}
+		for _, part in char:GetDescendants() do
+			if part:IsA("BasePart") and not part.Anchored then
+				table.insert(parts, part)
+			end
+		end
+		drive(Vector3.new(0, KILL_UP, 0), 0.35, parts)
+		drive(Vector3.new(0, KILL_DOWN, 0), 0.25, parts)
+	end
+	if isCurrent(token) then
+		releaseGrab()
+	end
+end
+
+local function killPass(token)
+	local attempted = false
+	local limit = isMulti() and KILL_LIMIT or math.huge
+	for _, plr in gatherTargets() do
+		if not isCurrent(token) then
+			break
+		end
+		if targetValid(plr, plr.Character) then
+			attempted = true
+			killTarget(token, plr, limit)
+		end
+	end
+	return attempted
+end
+
+local function bringTarget(token, plr)
+	if not waitLocal(token) then
+		return
+	end
+	local origin = player.Character:GetPivot()
+	local char, target = latch(token, plr)
+	if not char then
+		if isCurrent(token) then
+			releaseGrab()
+		end
+		return
+	end
+	local startCF = char:GetPivot()
+	local startPos = startCF.Position
+	local rotation = startCF.Rotation
+	local topY = math.max(startPos.Y, origin.Position.Y) + BRING_HEIGHT
+	local highStart = Vector3.new(startPos.X, topY, startPos.Z)
+	local highEnd = Vector3.new(origin.Position.X, topY, origin.Position.Z)
+	local function active()
+		return isCurrent(token) and aliveChar(char) and targetValid(plr, target)
+	end
+	local function travel(fromPos, toPos, speed)
+		local duration = math.max((toPos - fromPos).Magnitude / speed, 0.05)
+		local t0 = os.clock()
+		while active() do
+			local alpha = (os.clock() - t0) / duration
+			if alpha >= 1 then
+				break
+			end
+			char:PivotTo(CFrame.new(fromPos:Lerp(toPos, smooth(alpha))) * rotation)
+			for _, part in char:GetDescendants() do
+				if part:IsA("BasePart") then
+					part.AssemblyLinearVelocity = Vector3.zero
+					part.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+			RunService.Heartbeat:Wait()
+		end
+		return active()
+	end
+	if travel(startPos, highStart, BRING_RISE) and travel(highStart, highEnd, BRING_SPEED) and travel(highEnd, origin.Position, BRING_LOWER) then
+		char:PivotTo(origin)
+		task.wait(0.5)
+	end
+	if isCurrent(token) then
+		releaseGrab()
+	end
+end
+
+local function singleTarget(action)
+	if isMulti() then
+		notify("Error", action .. " does not work with All or Nonfriends")
+		return nil
+	end
+	local plr = findPlayer(selectedTarget)
+	if not plr then
+		notify("Error", "Player not found")
+		return nil
+	end
+	return plr
+end
+
+local function playerValues(excluded)
+	local names = {}
+	for _, plr in Players:GetPlayers() do
+		if plr ~= player and plr ~= excluded then
+			table.insert(names, plr.Name)
+		end
+	end
+	table.sort(names)
+	table.insert(names, 1, "Nonfriends")
+	table.insert(names, 1, "All")
+	return names
+end
+
+local function refreshPlayers(excluded)
+	if not playerDropdown then
+		return
+	end
+	local values = playerValues(excluded)
+	if not table.find(values, selectedTarget) then
+		selectedTarget = "All"
+	end
+	pcall(function()
+		playerDropdown:Refresh(values)
+	end)
+	pcall(function()
+		playerDropdown:Select(selectedTarget)
+	end)
+end
+
+playerDropdown = PlayersTab:Dropdown({
+	Title = "Target",
+	Desc = "All, Nonfriends or a single player",
+	Values = playerValues(nil),
+	Value = "All",
+	Callback = function(selected)
+		local name = type(selected) == "table" and selected.Title or selected
+		if type(name) == "string" then
+			selectedTarget = name
+		end
+	end,
+})
+
+Players.PlayerAdded:Connect(function()
+	refreshPlayers(nil)
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
+	refreshPlayers(plr)
+end)
+
+PlayersTab:Toggle({
+	Title = "LoopKill",
+	Desc = "Keeps killing the target nonstop",
+	Value = false,
+	Callback = function(value)
+		if value then
+			if loopActive then
+				return
+			end
+			loopActive = true
+			startJob(function(token)
+				while isCurrent(token) do
+					if not killPass(token) then
+						task.wait(0.5)
+					end
+				end
+			end)
+		elseif loopActive then
+			loopActive = false
+			stopJob()
+		end
+	end,
+})
+
+PlayersTab:Button({
+	Title = "Kill",
+	Desc = "Kill the target once",
+	Callback = function()
+		if loopActive then
+			notify("Error", "Turn off LoopKill first")
+			return
+		end
+		startJob(function(token)
+			if not killPass(token) and isCurrent(token) then
+				notify("Kill", "No valid targets")
+			end
+		end)
+	end,
+})
+
+PlayersTab:Button({
+	Title = "Bring",
+	Desc = "Carry the target to where you stand",
+	Callback = function()
+		if loopActive then
+			notify("Error", "Turn off LoopKill first")
+			return
+		end
+		local plr = singleTarget("Bring")
+		if not plr then
+			return
+		end
+		startJob(function(token)
+			bringTarget(token, plr)
+		end)
+	end,
+})
+
+PlayersTab:Button({
+	Title = "Tp",
+	Desc = "Teleport to the target",
+	Callback = function()
+		local plr = singleTarget("Tp")
+		if not plr then
+			return
+		end
+		local char = player.Character
+		local torso = plr.Character and plr.Character:FindFirstChild("UpperTorso")
+		if not char or not char.Parent or not torso then
+			notify("Error", "Target is unavailable")
+			return
+		end
+		char:PivotTo(torso.CFrame * CFrame.new(0, 0, 3))
+	end,
+})
 
 local function saveConfig()
 	local values = {}
