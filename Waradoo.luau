@@ -2061,7 +2061,51 @@ local GRAB_RESET = {
 	{ "tune_slip", false },
 }
 
+local ACTION_CONTROLS = {
+	"unbreakable",
+	"knockout",
+	"noKnockback",
+	"tune_hit",
+	"tune_slam",
+	"antiRagdoll",
+	"noSlowdown",
+	"noInertia",
+}
+
+local savedControls = nil
+
+local function snapshotControls()
+	if savedControls then
+		return
+	end
+	savedControls = {}
+	for _, id in ACTION_CONTROLS do
+		local entry = controls[id]
+		if entry then
+			savedControls[id] = entry.value
+		end
+	end
+	for _, pair in GRAB_RESET do
+		local entry = controls[pair[1]]
+		if entry then
+			savedControls[pair[1]] = entry.value
+		end
+	end
+end
+
+local function restoreControls()
+	local snapshot = savedControls
+	if not snapshot then
+		return
+	end
+	savedControls = nil
+	for id, value in snapshot do
+		setControl(id, value)
+	end
+end
+
 local function prepareAction()
+	snapshotControls()
 	setControl("unbreakable", true)
 	setControl("knockout", true)
 	setControl("noKnockback", true)
@@ -2087,6 +2131,7 @@ local function startJob(runner)
 		if isCurrent(token) then
 			releaseGrab()
 			state.actionGrab = false
+			restoreControls()
 			rebuildConfig()
 		end
 	end)
@@ -2096,6 +2141,7 @@ local function stopJob()
 	jobId += 1
 	releaseGrab()
 	state.actionGrab = false
+	restoreControls()
 	rebuildConfig()
 end
 
