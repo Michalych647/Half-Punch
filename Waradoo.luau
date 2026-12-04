@@ -194,6 +194,7 @@ local slick = {}
 local slickBase = {}
 local slickLevel = {}
 local kickActive = setmetatable({}, { __mode = "k" })
+local playerController = nil
 
 local function smooth(x)
 	x = math.clamp(x, 0, 1)
@@ -557,6 +558,9 @@ end
 if controller and type(controller.step) == "function" then
 	local originalStep = controller.step
 	controller.step = function(self, ...)
+		if type(self) == "table" and self.char == player.Character then
+			playerController = self
+		end
 		local before = type(self) == "table" and self.kickStart or nil
 		originalStep(self, ...)
 		if state.kickForce and not moveActive then
@@ -1939,6 +1943,9 @@ local BRING_HEIGHT = 80
 local BRING_RISE = 25
 local BRING_SPEED = 30
 local BRING_LOWER = 15
+local GRAB_TRIES = 5
+local GRAB_CHECK = 1.5
+local HOLD_GRACE = 1
 
 local grabRemote = remotes:FindFirstChild("Grab")
 local grabCounter = 100
@@ -1947,6 +1954,8 @@ local jobId = 0
 local loopActive = false
 local friendCache = {}
 local playerDropdown = nil
+local labelToName = {}
+local nameToLabel = {}
 
 local function isCurrent(token)
 	return token == jobId
@@ -1968,6 +1977,70 @@ end
 
 local function targetValid(plr, char)
 	return char ~= nil and plr.Parent == Players and plr.Character == char and aliveChar(char)
+end
+
+local function relatedToTarget(value, target)
+	return typeof(value) == "Instance" and (value == target or value:IsDescendantOf(target))
+end
+
+local function controllerHeld(target)
+	local self = playerController
+	if type(self) ~= "table" or type(self.grab) ~= "table" or self.char ~= player.Character then
+		return false
+	end
+	for _, side in { "Left", "Right" } do
+		local info = self.grab[side]
+		if type(info) == "table" then
+			for _, value in info do
+				if relatedToTarget(value, target) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function gripHeld(target)
+	local char = player.Character
+	local torso = target and target:FindFirstChild("UpperTorso")
+	if not char or not torso then
+		return false
+	end
+	for _, name in { "LeftHand", "RightHand" } do
+		local hand = char:FindFirstChild(name)
+		if hand and (hand.Position - torso.Position).Magnitude < 12 then
+			for _, child in hand:GetChildren() do
+				if child:FindFirstChild("Lift") then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function isHeld(target)
+	if controllerHeld(target) or gripHeld(target) then
+		return true
+	end
+	local self = playerController
+	if type(self) ~= "table" or type(self.grab) ~= "table" then
+		return true
+	end
+	return false
+end
+
+local function holdWatcher(target)
+	local lostSince = nil
+	return function()
+		if isHeld(target) then
+			lostSince = nil
+			return true
+		end
+		lostSince = lostSince or os.clock()
+		return os.clock() - lostSince < HOLD_GRACE
+	end
 end
 
 local function isMulti()
@@ -2153,61 +2226,103 @@ local function waitLocal(token)
 end
 
 local function latch(token, plr)
-	if not waitLocal(token) then
-		return nil
+	for _ = 1, GRAB_TRIES do
+		if not waitLocal(token) then
+			return nil
+		end
+		local char = player.Character
+		local target = plr.Character
+		if not targetValid(plr, target) or not grabRemote then
+			return nil
+		end
+		local torso = target.UpperTorso
+		if isHeld(target) then
+			return char, target
+		end
+		char:PivotTo(torso.CFrame * CFrame.new(0, 0, 1.5))
+		task.wait(0.15)
+		if not isCurrent(token) then
+			return nil
+		end
+		if not targetValid(plr, target) then
+			return nil
+		end
+		local left = char:FindFirstChild("LeftHand")
+		local right = char:FindFirstChild("RightHand")
+		if left and right then
+			grabSide("Left", left, torso)
+			grabSide("Right", right, torso)
+			local t0 = os.clock()
+			while isCurrent(token) and os.clock() - t0 < GRAB_CHECK do
+				if isHeld(target) then
+					task.wait(0.2)
+					if not isCurrent(token) then
+						return nil
+					end
+					if isHeld(target) and targetValid(plr, target) then
+						return char, target
+					end
+					break
+				end
+				task.wait(0.05)
+			end
+		end
+		if not isCurrent(token) then
+			return nil
+		end
+		releaseGrab()
+		task.wait(0.1)
 	end
-	local char = player.Character
-	local target = plr.Character
-	if not targetValid(plr, target) or not grabRemote then
-		return nil
-	end
-	local torso = target.UpperTorso
-	char:PivotTo(torso.CFrame * CFrame.new(0, 0, 1.5))
-	task.wait(0.15)
-	local left = char:FindFirstChild("LeftHand")
-	local right = char:FindFirstChild("RightHand")
-	if not isCurrent(token) or not (left and right) or not targetValid(plr, target) then
-		return nil
-	end
-	grabSide("Left", left, torso)
-	grabSide("Right", right, torso)
-	task.wait(0.4)
-	if not isCurrent(token) then
-		return nil
-	end
-	return char, target
+	return nil
 end
 
 local function killTarget(token, plr, limit)
-	local char, target = latch(token, plr)
-	if not char then
-		if isCurrent(token) then
-			releaseGrab()
-		end
-		return
-	end
 	local started = os.clock()
-	local function active()
-		return isCurrent(token) and targetValid(plr, target) and aliveChar(char) and os.clock() - started < limit
-	end
-	local function drive(velocity, duration, parts)
-		local t0 = os.clock()
-		while active() and os.clock() - t0 < duration do
-			for _, part in parts do
-				part.AssemblyLinearVelocity = velocity
-			end
-			RunService.Heartbeat:Wait()
+	while isCurrent(token) and os.clock() - started < limit do
+		local target = plr.Character
+		if not targetValid(plr, target) then
+			break
 		end
-	end
-	while active() do
-		local parts = {}
-		for _, part in char:GetDescendants() do
-			if part:IsA("BasePart") and not part.Anchored then
-				table.insert(parts, part)
+		local char, held = latch(token, plr)
+		if not char then
+			if not isCurrent(token) then
+				return
+			end
+			releaseGrab()
+			task.wait(0.2)
+		else
+			local watcher = holdWatcher(held)
+			local function active()
+				return isCurrent(token)
+					and targetValid(plr, held)
+					and aliveChar(char)
+					and os.clock() - started < limit
+					and watcher()
+			end
+			local function drive(velocity, duration, parts)
+				local t0 = os.clock()
+				while active() and os.clock() - t0 < duration do
+					for _, part in parts do
+						part.AssemblyLinearVelocity = velocity
+					end
+					RunService.Heartbeat:Wait()
+				end
+			end
+			while active() do
+				local parts = {}
+				for _, part in char:GetDescendants() do
+					if part:IsA("BasePart") and not part.Anchored then
+						table.insert(parts, part)
+					end
+				end
+				drive(Vector3.new(0, KILL_UP, 0), 0.35, parts)
+				drive(Vector3.new(0, KILL_DOWN, 0), 0.25, parts)
+			end
+			if isCurrent(token) then
+				releaseGrab()
+				task.wait(0.1)
 			end
 		end
-		drive(Vector3.new(0, KILL_UP, 0), 0.35, parts)
-		drive(Vector3.new(0, KILL_DOWN, 0), 0.25, parts)
 	end
 	if isCurrent(token) then
 		releaseGrab()
@@ -2234,44 +2349,61 @@ local function bringTarget(token, plr)
 		return
 	end
 	local origin = player.Character:GetPivot()
-	local char, target = latch(token, plr)
-	if not char then
-		if isCurrent(token) then
-			releaseGrab()
+	local delivered = false
+	while isCurrent(token) and not delivered do
+		local target = plr.Character
+		if not targetValid(plr, target) then
+			break
 		end
-		return
-	end
-	local startCF = char:GetPivot()
-	local startPos = startCF.Position
-	local rotation = startCF.Rotation
-	local topY = math.max(startPos.Y, origin.Position.Y) + BRING_HEIGHT
-	local highStart = Vector3.new(startPos.X, topY, startPos.Z)
-	local highEnd = Vector3.new(origin.Position.X, topY, origin.Position.Z)
-	local function active()
-		return isCurrent(token) and aliveChar(char) and targetValid(plr, target)
-	end
-	local function travel(fromPos, toPos, speed)
-		local duration = math.max((toPos - fromPos).Magnitude / speed, 0.05)
-		local t0 = os.clock()
-		while active() do
-			local alpha = (os.clock() - t0) / duration
-			if alpha >= 1 then
-				break
+		local char, held = latch(token, plr)
+		if not char then
+			if not isCurrent(token) then
+				return
 			end
-			char:PivotTo(CFrame.new(fromPos:Lerp(toPos, smooth(alpha))) * rotation)
-			for _, part in char:GetDescendants() do
-				if part:IsA("BasePart") then
-					part.AssemblyLinearVelocity = Vector3.zero
-					part.AssemblyAngularVelocity = Vector3.zero
+			releaseGrab()
+			task.wait(0.2)
+		else
+			local startCF = char:GetPivot()
+			local startPos = startCF.Position
+			local rotation = startCF.Rotation
+			local topY = math.max(startPos.Y, origin.Position.Y) + BRING_HEIGHT
+			local highStart = Vector3.new(startPos.X, topY, startPos.Z)
+			local highEnd = Vector3.new(origin.Position.X, topY, origin.Position.Z)
+			local watcher = holdWatcher(held)
+			local function active()
+				return isCurrent(token) and aliveChar(char) and targetValid(plr, held) and watcher()
+			end
+			local function travel(fromPos, toPos, speed)
+				local duration = math.max((toPos - fromPos).Magnitude / speed, 0.05)
+				local t0 = os.clock()
+				while active() do
+					local alpha = (os.clock() - t0) / duration
+					if alpha >= 1 then
+						break
+					end
+					char:PivotTo(CFrame.new(fromPos:Lerp(toPos, smooth(alpha))) * rotation)
+					for _, part in char:GetDescendants() do
+						if part:IsA("BasePart") then
+							part.AssemblyLinearVelocity = Vector3.zero
+							part.AssemblyAngularVelocity = Vector3.zero
+						end
+					end
+					RunService.Heartbeat:Wait()
+				end
+				return active()
+			end
+			if travel(startPos, highStart, BRING_RISE) and travel(highStart, highEnd, BRING_SPEED) and travel(highEnd, origin.Position, BRING_LOWER) then
+				char:PivotTo(origin)
+				delivered = true
+				task.wait(0.5)
+			end
+			if isCurrent(token) then
+				releaseGrab()
+				if not delivered then
+					task.wait(0.1)
 				end
 			end
-			RunService.Heartbeat:Wait()
 		end
-		return active()
-	end
-	if travel(startPos, highStart, BRING_RISE) and travel(highStart, highEnd, BRING_SPEED) and travel(highEnd, origin.Position, BRING_LOWER) then
-		char:PivotTo(origin)
-		task.wait(0.5)
 	end
 	if isCurrent(token) then
 		releaseGrab()
@@ -2292,16 +2424,29 @@ local function singleTarget(action)
 end
 
 local function playerValues(excluded)
-	local names = {}
+	table.clear(labelToName)
+	table.clear(nameToLabel)
+	local entries = {}
 	for _, plr in Players:GetPlayers() do
 		if plr ~= player and plr ~= excluded then
-			table.insert(names, plr.Name)
+			local label = plr.DisplayName .. " (@" .. plr.Name .. ")"
+			table.insert(entries, { label = label, name = plr.Name })
 		end
 	end
-	table.sort(names)
-	table.insert(names, 1, "Nonfriends")
-	table.insert(names, 1, "All")
-	return names
+	table.sort(entries, function(a, b)
+		return a.label:lower() < b.label:lower()
+	end)
+	local values = { "All", "Nonfriends" }
+	labelToName.All = "All"
+	labelToName.Nonfriends = "Nonfriends"
+	nameToLabel.All = "All"
+	nameToLabel.Nonfriends = "Nonfriends"
+	for _, entry in entries do
+		table.insert(values, entry.label)
+		labelToName[entry.label] = entry.name
+		nameToLabel[entry.name] = entry.label
+	end
+	return values
 end
 
 local function refreshPlayers(excluded)
@@ -2309,14 +2454,14 @@ local function refreshPlayers(excluded)
 		return
 	end
 	local values = playerValues(excluded)
-	if not table.find(values, selectedTarget) then
+	if not nameToLabel[selectedTarget] then
 		selectedTarget = "All"
 	end
 	pcall(function()
 		playerDropdown:Refresh(values)
 	end)
 	pcall(function()
-		playerDropdown:Select(selectedTarget)
+		playerDropdown:Select(nameToLabel[selectedTarget])
 	end)
 end
 
@@ -2326,9 +2471,9 @@ playerDropdown = PlayersTab:Dropdown({
 	Values = playerValues(nil),
 	Value = "All",
 	Callback = function(selected)
-		local name = type(selected) == "table" and selected.Title or selected
-		if type(name) == "string" then
-			selectedTarget = name
+		local label = type(selected) == "table" and selected.Title or selected
+		if type(label) == "string" then
+			selectedTarget = labelToName[label] or label
 		end
 	end,
 })
@@ -2474,6 +2619,9 @@ local function loadConfig()
 			local entry = controls[id]
 			local value = values[id]
 			if entry.kind == kind and value ~= nil and type(value) == entry.type then
+				if kind == "slider" then
+					setLocked(entry.element, false)
+				end
 				pcall(function()
 					entry.element:Set(value)
 				end)
@@ -2483,6 +2631,11 @@ local function loadConfig()
 		end
 	end
 	loading = false
+	setLocked(kickForceSlider, not state.kickForce)
+	setLocked(energySlider, not state.upgrades)
+	setLocked(speedSlider, not state.upgrades)
+	setLocked(jumpSlider, not state.upgrades)
+	setLocked(grabCooldownSlider, not state.upgrades)
 	if type(data.theme) == "string" and WindUI:GetThemes()[data.theme] then
 		WindUI:SetTheme(data.theme)
 		pcall(function()
