@@ -118,6 +118,7 @@ local state = {
 	antiGrab = false,
 	grabKill = false,
 	actionGrab = false,
+	fly = false,
 }
 
 local tune = {
@@ -142,6 +143,7 @@ local tune = {
 	liftBoost = 1,
 	slip = 0,
 	kickForce = 90,
+	flySpeed = 45,
 }
 
 local GRAB_SCALES = {
@@ -161,6 +163,7 @@ local TRACKED = {
 	"HP_InfiniteStamina",
 	"HP_NoGrabCooldown",
 	"HP_NoGrabLimit",
+	"HP_Fly",
 	"Unconscious",
 	"Consciousness",
 	"ConsciousnessCap",
@@ -179,6 +182,7 @@ local ADMIN = {
 	"HP_InfiniteStamina",
 	"HP_NoGrabCooldown",
 	"HP_NoGrabLimit",
+	"HP_Fly",
 }
 
 local UPGRADE_NAMES = { "HP_UpgradeEnergy", "HP_UpgradeSpeed", "HP_UpgradeJump", "HP_UpgradeGrabCooldown" }
@@ -334,16 +338,19 @@ local function rebuildConfig()
 	for _, key in keys do
 		restoreConfig(key)
 	end
-	if state.noInertia then
+	if state.noInertia and not state.fly then
 		setNumbers({ "MoveAcceleration", "BrakingDeceleration", "BigBodyMaxAcceleration" }, FAST_MOVE)
 		scaleConfig("PelvisMaxForceG", 4)
 	end
-	if state.noSlowdown then
+	if state.noSlowdown and not state.fly then
 		scaleConfig("CapsuleMaxDislocation", 8)
 		raiseConfig("UprightGain", 3, 45)
 		raiseConfig("UprightMaxAngularVelocity", 4, 40)
 		scaleConfig("UprightTorque", 3)
 		setNumbers({ "MoveLean" }, 0)
+	end
+	if state.fly then
+		setConfig("FlySpeed", tune.flySpeed)
 	end
 	if state.getUp then
 		setNumbers({ "GetUpGain", "GetUpInterp" }, FAST_GETUP)
@@ -495,7 +502,7 @@ local function extraStep(self)
 	if type(self) ~= "table" or moveActive then
 		return
 	end
-	if state.noInertia and type(self.input) == "table" and type(self.parts) == "table" then
+	if state.noInertia and not state.fly and type(self.input) == "table" and type(self.parts) == "table" then
 		if self.state == "standing" and not self.airborne and (self.hanging or 0) == 0 and self.input.move.Magnitude < 0.05 then
 			for _, name in { "LowerTorso", "UpperTorso" } do
 				local part = self.parts[name]
@@ -1099,6 +1106,9 @@ local function desired(name)
 	end
 	if name == "HP_NoGrabCooldown" or name == "HP_NoGrabLimit" then
 		return (state.grabCooldown or state.foreverGrab) and true or nil
+	end
+	if name == "HP_Fly" then
+		return state.fly and true or nil
 	end
 	if state.knockout then
 		if name == "Unconscious" then
@@ -1908,7 +1918,6 @@ local function createShortcut(name, action, index)
 	button.Selectable = false
 	button.Text = name
 	button.TextColor3 = Color3.new(1, 1, 1)
-	button.Font = Enum.Font.SourceSans
 	button.TextSize = 18
 	button.Visible = false
 	button.Parent = shortcutGui
@@ -1994,6 +2003,29 @@ end
 local controls = {}
 local controlOrder = {}
 local loading = false
+
+local flyButton = nil
+local flySlider = nil
+
+local function updateFlyButton()
+	if flyButton then
+		flyButton.Text = state.fly and "Fly: ON" or "Fly: OFF"
+	end
+end
+
+local function setFly(value)
+	local entry = controls.fly
+	if not entry or entry.value == value then
+		return
+	end
+	loading = true
+	pcall(function()
+		entry.element:Set(value)
+	end)
+	loading = false
+	entry.value = value
+	pcall(entry.apply, value)
+end
 
 local function addToggle(container, id, title, desc, apply)
 	local entry = { kind = "toggle", type = "boolean", value = false, apply = apply }
@@ -2118,6 +2150,11 @@ local FunTab = Window:Tab({
 	Icon = "sparkles",
 })
 
+local ShortcutsTab = Window:Tab({
+	Title = "Shortcuts",
+	Icon = "mouse-pointer-click",
+})
+
 local UpgradesTab = Window:Tab({
 	Title = "Upgrades",
 	Icon = "zap",
@@ -2181,6 +2218,31 @@ addToggle(PlayerTab, "autoGuard", "Auto High Guard Block", "Blocks incoming stri
 	state.autoGuard = value
 	rebuildConfig()
 end)
+
+addToggle(PlayerTab, "fly", "Fly", "Built-in fly, turns off No Slowdown and Faster Turning while active", function(value)
+	state.fly = value
+	setLocked(flySlider, not value)
+	rebuildConfig()
+	refresh()
+	updateFlyButton()
+end)
+
+flySlider = addSlider(PlayerTab, "fly_speed", {
+	Title = "Fly Speed",
+	Desc = "Speed while flying",
+	Step = 1,
+	Min = 10,
+	Max = 300,
+	Default = 45,
+	Locked = true,
+}, function(value)
+	tune.flySpeed = value
+	if state.fly then
+		rebuildConfig()
+	end
+end)
+
+setLocked(flySlider, true)
 
 addToggle(MovementTab, "noInertia", "No Slowdown", "Stop and start instantly, no sliding", function(value)
 	state.noInertia = value
@@ -2350,20 +2412,25 @@ for _, move in MOVES do
 	})
 end
 
-local ShortcutsSection = FunTab:Section({
-	Title = "Shortcuts",
-	Opened = true,
-})
-
 local shortcutButtons = {}
 
 for index, move in MOVES do
 	local button = createShortcut(move.name, move.run, index)
 	shortcutButtons[move.name] = button
-	addToggle(ShortcutsSection, "shortcut_" .. index, move.name, "Draggable button on screen", function(value)
+	addToggle(ShortcutsTab, "shortcut_" .. index, move.name, "Draggable button on screen", function(value)
 		button.Visible = value
 	end)
 end
+
+flyButton = createShortcut("Fly", function()
+	setFly(not state.fly)
+end, #MOVES + 1)
+shortcutButtons["Fly"] = flyButton
+updateFlyButton()
+
+addToggle(ShortcutsTab, "shortcut_fly", "Fly", "Draggable button on screen, shows Fly: ON or Fly: OFF", function(value)
+	flyButton.Visible = value
+end)
 
 local energySlider = nil
 local speedSlider = nil
@@ -2738,9 +2805,7 @@ local ACTION_CONTROLS = {
 	"noKnockback",
 	"tune_hit",
 	"tune_slam",
-	"antiRagdoll",
 	"noSlowdown",
-	"noInertia",
 }
 
 local savedControls = nil
@@ -2785,9 +2850,7 @@ local function prepareAction()
 	for _, pair in GRAB_RESET do
 		setControl(pair[1], pair[2])
 	end
-	setControl("antiRagdoll", false)
 	setControl("noSlowdown", false)
-	setControl("noInertia", false)
 	state.actionGrab = true
 	rebuildConfig()
 end
@@ -3459,6 +3522,7 @@ local function loadConfig()
 	end
 	loading = false
 	setLocked(kickForceSlider, not state.kickForce)
+	setLocked(flySlider, not state.fly)
 	setLocked(energySlider, not state.upgrades)
 	setLocked(speedSlider, not state.upgrades)
 	setLocked(jumpSlider, not state.upgrades)
