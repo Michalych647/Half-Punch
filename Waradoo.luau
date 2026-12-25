@@ -3,10 +3,10 @@ if not game:IsLoaded() then
 end
 
 if game.PlaceId ~= 73547227876007 then
-    game:GetService("TeleportService"):Teleport(73547227876007, game:GetService("Players").LocalPlayer)
+	game:GetService("TeleportService"):Teleport(73547227876007, game:GetService("Players").LocalPlayer)
 end
 
-local requiredApi = {
+requiredApi = {
 	{ "getgenv", getgenv },
 	{ "hookmetamethod", hookmetamethod },
 	{ "getnamecallmethod", getnamecallmethod },
@@ -22,14 +22,14 @@ local requiredApi = {
 	{ "getcustomasset", getcustomasset },
 }
 
-local missingApi = {}
+missingApi = {}
 for _, item in requiredApi do
 	if type(item[2]) ~= "function" then
 		table.insert(missingApi, item[1])
 	end
 end
 
-local okHttp, httpGet = pcall(function()
+okHttp, httpGet = pcall(function()
 	return game.HttpGet
 end)
 if not okHttp or type(httpGet) ~= "function" then
@@ -42,40 +42,48 @@ if #missingApi > 0 then
 	return
 end
 
-local env = getgenv()
+env = getgenv()
 if env.MichalychHubLoaded then
 	return
 end
 env.MichalychHubLoaded = true
 
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
-local CoreGui = game:GetService("CoreGui")
-local HttpService = game:GetService("HttpService")
-local CollectionService = game:GetService("CollectionService")
+Players = game:GetService("Players")
+ReplicatedStorage = game:GetService("ReplicatedStorage")
+RunService = game:GetService("RunService")
+UserInputService = game:GetService("UserInputService")
+CoreGui = game:GetService("CoreGui")
+HttpService = game:GetService("HttpService")
+CollectionService = game:GetService("CollectionService")
 
-local player = Players.LocalPlayer
+player = Players.LocalPlayer
 
-local okUi, WindUI = pcall(function()
-	return loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+okUi, WindUI = pcall(function()
+	return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 end)
-if not okUi or not WindUI then
+if not okUi or not WindUI then warn("MichalychHub: WindUI failed to load: " .. tostring(WindUI))
 	env.MichalychHubLoaded = nil
 	return
 end
 
-local halfPunch = ReplicatedStorage:WaitForChild("HalfPunch")
-local remotes = halfPunch:WaitForChild("Remotes")
+halfPunch = ReplicatedStorage:WaitForChild("HalfPunch")
+remotes = halfPunch:WaitForChild("Remotes")
 
-local config = nil
-local controller = nil
+config = nil
+controller = nil
+weaponsLib = nil
+meleeLib = nil
 pcall(function()
 	config = require(halfPunch:WaitForChild("Config"))
 end)
 pcall(function()
 	controller = require(halfPunch:WaitForChild("Controller"))
+end)
+pcall(function()
+	weaponsLib = require(halfPunch:WaitForChild("Weapons"))
+end)
+pcall(function()
+	meleeLib = require(halfPunch:WaitForChild("MeleeWeapons"))
 end)
 if config then
 	pcall(setreadonly, config, false)
@@ -83,19 +91,30 @@ end
 if controller then
 	pcall(setreadonly, controller, false)
 end
+if meleeLib then
+	pcall(setreadonly, meleeLib, false)
+	if type(meleeLib.List) == "table" then
+		pcall(setreadonly, meleeLib.List, false)
+		for _, data in meleeLib.List do
+			if type(data) == "table" then
+				pcall(setreadonly, data, false)
+			end
+		end
+	end
+end
 
-local FAST_MOVE = 1e6
-local FAST_GETUP = 1e4
-local TILT_LIMIT = 0.97
-local GAIN = 12
-local MAX_SPEED = 14
-local DRAG_THRESHOLD = 10
-local KICK_RANGE = 14
-local CONFIG_FOLDER = "Half Punch Hub"
-local CONFIG_FILE = CONFIG_FOLDER .. "/Config.json"
-local CREDITS_USER_ID = 9398837022
+FAST_MOVE = 1e6
+FAST_GETUP = 1e4
+TILT_LIMIT = 0.97
+GAIN = 12
+MAX_SPEED = 14
+DRAG_THRESHOLD = 10
+KICK_RANGE = 14
+CONFIG_FOLDER = "Half Punch Hub"
+CONFIG_FILE = CONFIG_FOLDER .. "/Config.json"
+CREDITS_USER_ID = 9398837022
 
-local state = {
+state = {
 	stamina = false,
 	knockout = false,
 	unbreakable = false,
@@ -119,11 +138,14 @@ local state = {
 	grabKill = false,
 	actionGrab = false,
 	fly = false,
+	autoVote = false,
+	autoPickup = false,
 }
 
-local tune = {
+tune = {
 	hit = 1,
 	slam = 1,
+	weaponHit = 1,
 	armG = 1,
 	liftStrength = 1,
 	maxStrength = 1,
@@ -146,7 +168,7 @@ local tune = {
 	flySpeed = 45,
 }
 
-local GRAB_SCALES = {
+GRAB_SCALES = {
 	{ "GrabFighterArmG", "armG" },
 	{ "GrabLiftStrengthMult", "liftStrength" },
 	{ "GrabStrengthMaxMult", "maxStrength" },
@@ -159,7 +181,7 @@ local GRAB_SCALES = {
 	{ "ArmMaxVelocity", "armVel" },
 }
 
-local TRACKED = {
+TRACKED = {
 	"HP_InfiniteStamina",
 	"HP_NoGrabCooldown",
 	"HP_NoGrabLimit",
@@ -178,56 +200,57 @@ local TRACKED = {
 	"Broken_RightArm",
 }
 
-local ADMIN = {
+ADMIN = {
 	"HP_InfiniteStamina",
 	"HP_NoGrabCooldown",
 	"HP_NoGrabLimit",
 	"HP_Fly",
 }
 
-local UPGRADE_NAMES = { "HP_UpgradeEnergy", "HP_UpgradeSpeed", "HP_UpgradeJump", "HP_UpgradeGrabCooldown" }
+UPGRADE_NAMES = { "HP_UpgradeEnergy", "HP_UpgradeSpeed", "HP_UpgradeJump", "HP_UpgradeGrabCooldown" }
 
-local upgradeMult = {
+upgradeMult = {
 	HP_UpgradeEnergy = 2,
 	HP_UpgradeSpeed = 2,
 	HP_UpgradeJump = 2,
 	HP_UpgradeGrabCooldown = 0.5,
 }
 
-local upgradeBase = {}
-local upgradeLast = {}
-local upgradeNil = {}
+upgradeBase = {}
+upgradeLast = {}
+upgradeNil = {}
 
-local saved = {}
-local moveActive = false
-local slick = {}
-local slickBase = {}
-local slickLevel = {}
-local kickActive = setmetatable({}, { __mode = "k" })
-local playerController = nil
-local jobBusy = false
-local saferActive = false
-local grabbedActive = false
-local armHitting = false
-local armLast = setmetatable({}, { __mode = "k" })
-local autoGuarding = setmetatable({}, { __mode = "k" })
-local airSaved = setmetatable({}, { __mode = "k" })
-local aura = { range = 10.5, cooldown = 0.13, part = "Head" }
+saved = {}
+moveActive = false
+slick = {}
+slickBase = {}
+slickLevel = {}
+kickActive = setmetatable({}, { __mode = "k" })
+playerController = nil
+jobBusy = false
+saferActive = false
+grabbedActive = false
+armHitting = false
+armLast = setmetatable({}, { __mode = "k" })
+autoGuarding = setmetatable({}, { __mode = "k" })
+airSaved = setmetatable({}, { __mode = "k" })
+aura = { range = 10.5, cooldown = 0.13, part = "Head" }
+drive = { on = false, yaw = nil }
 
-local function smooth(x)
+function smooth(x)
 	x = math.clamp(x, 0, 1)
 	return x * x * (3 - 2 * x)
 end
 
-local function lerp(a, b, t)
+function lerp(a, b, t)
 	return a + (b - a) * t
 end
 
-local function changed(value, base)
+function changed(value, base)
 	return math.abs(value - base) > 0.001
 end
 
-local function setConfig(key, value)
+function setConfig(key, value)
 	if not config then
 		return
 	end
@@ -237,7 +260,7 @@ local function setConfig(key, value)
 	config[key] = value
 end
 
-local function restoreConfig(key)
+function restoreConfig(key)
 	local entry = saved[key]
 	if entry and config then
 		config[key] = entry.value
@@ -245,7 +268,7 @@ local function restoreConfig(key)
 	end
 end
 
-local function originalOf(key)
+function originalOf(key)
 	local entry = saved[key]
 	if entry then
 		return entry.value
@@ -253,7 +276,7 @@ local function originalOf(key)
 	return config and config[key]
 end
 
-local function setNumbers(keys, value)
+function setNumbers(keys, value)
 	if not config then
 		return
 	end
@@ -264,7 +287,7 @@ local function setNumbers(keys, value)
 	end
 end
 
-local function scaleConfig(key, factor)
+function scaleConfig(key, factor)
 	if not config then
 		return
 	end
@@ -280,7 +303,7 @@ local function scaleConfig(key, factor)
 	end
 end
 
-local function raiseConfig(key, factor, floor)
+function raiseConfig(key, factor, floor)
 	if not config then
 		return
 	end
@@ -290,7 +313,7 @@ local function raiseConfig(key, factor, floor)
 	end
 end
 
-local function overrideFunction(key, make)
+function overrideFunction(key, make)
 	if not config then
 		return
 	end
@@ -300,7 +323,7 @@ local function overrideFunction(key, make)
 	end
 end
 
-local function applyGrabFunctions()
+function applyGrabFunctions()
 	if changed(tune.grabStrength, 0) then
 		overrideFunction("grabStrength", function(original)
 			return function(...)
@@ -327,7 +350,7 @@ local function applyGrabFunctions()
 	end
 end
 
-local function rebuildConfig()
+function rebuildConfig()
 	if not config then
 		return
 	end
@@ -381,6 +404,9 @@ local function rebuildConfig()
 		if type(config.GrabBreakTime) == "number" then
 			setConfig("GrabBreakTime", math.huge)
 		end
+		if type(config.GrabFighterMaxTime) == "number" then
+			setConfig("GrabFighterMaxTime", math.huge)
+		end
 	end
 	for _, pair in GRAB_SCALES do
 		local factor = tune[pair[2]]
@@ -410,7 +436,7 @@ local function rebuildConfig()
 	end
 end
 
-local function lightActive()
+function lightActive()
 	return changed(tune.oneHand, 0)
 		or changed(tune.handForce, 0)
 		or changed(tune.handVel, 0)
@@ -419,7 +445,7 @@ local function lightActive()
 		or changed(tune.slip, 0)
 end
 
-local function slipOn(model)
+function slipOn(model)
 	for _, part in model:GetChildren() do
 		if part:IsA("BasePart") then
 			if slick[part] == nil then
@@ -435,7 +461,7 @@ local function slipOn(model)
 	end
 end
 
-local function slipOff(part, original)
+function slipOff(part, original)
 	if part.Parent then
 		part.CustomPhysicalProperties = original or nil
 	end
@@ -444,13 +470,13 @@ local function slipOff(part, original)
 	slickLevel[part] = nil
 end
 
-local function clearSlick()
+function clearSlick()
 	for part, original in slick do
 		slipOff(part, original)
 	end
 end
 
-local function lightStep(self)
+function lightStep(self)
 	if type(self.grab) ~= "table" or type(self.arm) ~= "table" or type(self.reach) ~= "table" then
 		return
 	end
@@ -498,7 +524,7 @@ local function lightStep(self)
 	end
 end
 
-local function extraStep(self)
+function extraStep(self)
 	if type(self) ~= "table" or moveActive then
 		return
 	end
@@ -520,7 +546,7 @@ local function extraStep(self)
 	end
 end
 
-local function nearestFighter(self)
+function nearestFighter(self)
 	local root = self.parts.LowerTorso
 	local best = nil
 	local bestDist = KICK_RANGE
@@ -540,7 +566,7 @@ local function nearestFighter(self)
 	return best
 end
 
-local function kickStep(self, before)
+function kickStep(self, before)
 	if type(self) ~= "table" or type(self.parts) ~= "table" or type(self.lastVel) ~= "table" then
 		return
 	end
@@ -573,13 +599,13 @@ local function kickStep(self, before)
 	end
 end
 
-local ragdollRig = nil
+ragdollRig = nil
 pcall(function()
 	ragdollRig = require(halfPunch:WaitForChild("RagdollRig"))
 end)
 
-local FIGHTER_TAG = "HP_Fighter"
-local BODY_PARTS = { "Head", "UpperTorso", "LowerTorso" }
+FIGHTER_TAG = "HP_Fighter"
+BODY_PARTS = { "Head", "UpperTorso", "LowerTorso" }
 if type(ragdollRig) == "table" then
 	if type(ragdollRig.Tag) == "string" then
 		FIGHTER_TAG = ragdollRig.Tag
@@ -589,14 +615,27 @@ if type(ragdollRig) == "table" then
 	end
 end
 
-local PRIORITY_PARTS = { "Head", "UpperTorso", "LowerTorso" }
-local STRIKE_PARTS = { "LeftHand", "RightHand", "LeftLowerArm", "RightLowerArm", "LeftFoot", "RightFoot" }
-local GUARD_RANGE = 7.5
-local KILL_COOLDOWN = 0.1
-local lastSwingSide = "Left"
-local lastSwingAt = 0
+function isWeaponPart(part)
+	if typeof(part) ~= "Instance" then
+		return false
+	end
+	if type(ragdollRig) == "table" and type(ragdollRig.weaponRoot) == "function" then
+		local ok, root = pcall(ragdollRig.weaponRoot, part)
+		if ok and root then
+			return true
+		end
+	end
+	return part:GetAttribute("HP_Weapon") ~= nil
+end
 
-local function collectFighters(myChar)
+PRIORITY_PARTS = { "Head", "UpperTorso", "LowerTorso" }
+STRIKE_PARTS = { "LeftHand", "RightHand", "LeftLowerArm", "RightLowerArm", "LeftFoot", "RightFoot" }
+GUARD_RANGE = 7.5
+KILL_COOLDOWN = 0.1
+lastSwingSide = "Left"
+lastSwingAt = 0
+
+function collectFighters(myChar)
 	local list = {}
 	local seen = {}
 	local function tryAdd(model)
@@ -634,7 +673,7 @@ local function collectFighters(myChar)
 	return list
 end
 
-local function pickBestHitPart(model, handPos)
+function pickBestHitPart(model, handPos)
 	local order = { aura.part }
 	for _, name in PRIORITY_PARTS do
 		if name ~= aura.part then
@@ -662,7 +701,7 @@ local function pickBestHitPart(model, handPos)
 	return bestPart
 end
 
-local function aimToward(ctrl, targetPos)
+function aimToward(ctrl, targetPos)
 	local upper = ctrl.parts and ctrl.parts.UpperTorso
 	if not upper then
 		return
@@ -682,13 +721,13 @@ local function aimToward(ctrl, targetPos)
 	)
 end
 
-local function auraHitSpeed()
+function auraHitSpeed()
 	local minSpeed = math.max(config and config.MinHitSpeed or 5, 6)
 	local maxSpeed = config and config.MaxHitSpeed or 90
 	return math.clamp(maxSpeed - 8, minSpeed, maxSpeed)
 end
 
-local function getHands(ctrl)
+function getHands(ctrl)
 	local hands = {}
 	local right = ctrl.parts.RightHand
 	local left = ctrl.parts.LeftHand
@@ -701,7 +740,7 @@ local function getHands(ctrl)
 	return hands
 end
 
-local function strikeModel(ctrl, model, hands, now, cooldown, hitSpeed)
+function strikeModel(ctrl, model, hands, now, cooldown, hitSpeed)
 	if type(ctrl.cooldowns) ~= "table" then
 		return
 	end
@@ -800,15 +839,15 @@ RunService.Heartbeat:Connect(function()
 	end
 end)
 
-local ARM_PARTS = {
+ARM_PARTS = {
 	Left = { "LeftHand", "LeftLowerArm", "LeftUpperArm" },
 	Right = { "RightHand", "RightLowerArm", "RightUpperArm" },
 }
-local ARM_HIT_SPEED = 45
-local ARM_COOLDOWN = 0.15
-local GRAB_NEAR = 8
+ARM_HIT_SPEED = 45
+ARM_COOLDOWN = 0.15
+GRAB_NEAR = 8
 
-local function touchesChar(root, myChar)
+function touchesChar(root, myChar)
 	local function check(obj)
 		for _, prop in { "Attachment0", "Attachment1", "Part0", "Part1" } do
 			local ok, value = pcall(function()
@@ -831,14 +870,43 @@ local function touchesChar(root, myChar)
 	return false
 end
 
-local function gripSides(model, myChar, myTorso)
+function isWeaponThing(obj)
+	while obj and obj ~= workspace do
+		if obj:GetAttribute("HP_Weapon") ~= nil then
+			return true
+		end
+		if weaponsLib and type(weaponsLib.Tag) == "string" and CollectionService:HasTag(obj, weaponsLib.Tag) then
+			return true
+		end
+		obj = obj.Parent
+	end
+	return false
+end
+
+function refersWeapon(root)
+	local list = root:GetDescendants()
+	table.insert(list, root)
+	for _, obj in list do
+		for _, prop in { "Attachment0", "Attachment1", "Part0", "Part1", "Value" } do
+			local ok, value = pcall(function()
+				return obj[prop]
+			end)
+			if ok and typeof(value) == "Instance" and isWeaponThing(value) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function gripSides(model, myChar, myTorso)
 	local sides = {}
 	for _, side in { "Left", "Right" } do
 		local hand = model:FindFirstChild(side .. "Hand")
 		if hand then
 			for _, child in hand:GetChildren() do
 				if child:FindFirstChild("Lift") then
-					if touchesChar(child, myChar) or (hand.Position - myTorso.Position).Magnitude <= GRAB_NEAR then
+					if touchesChar(child, myChar) or ((hand.Position - myTorso.Position).Magnitude <= GRAB_NEAR and not refersWeapon(child)) then
 						sides[side] = true
 						break
 					end
@@ -849,7 +917,7 @@ local function gripSides(model, myChar, myTorso)
 	return sides
 end
 
-local function strikeArm(ctrl, model, side, hands, now, speed)
+function strikeArm(ctrl, model, side, hands, now, speed)
 	local record = armLast[model]
 	if not record then
 		record = {}
@@ -912,7 +980,7 @@ RunService.Heartbeat:Connect(function()
 	end
 end)
 
-local function hasIncomingStrike(myChar, myHead)
+function hasIncomingStrike(myChar, myHead)
 	local seen = {}
 	local function check(model)
 		if not model or seen[model] or model == myChar then
@@ -956,7 +1024,7 @@ local function hasIncomingStrike(myChar, myHead)
 	return false
 end
 
-local function guardStep(self)
+function guardStep(self)
 	if type(self) ~= "table" or self.char ~= player.Character or type(self.input) ~= "table" then
 		return
 	end
@@ -986,7 +1054,7 @@ local function guardStep(self)
 	end
 end
 
-local function airStep(self)
+function airStep(self)
 	if type(self) ~= "table" or self.char ~= player.Character or type(self.opts) ~= "table" then
 		return
 	end
@@ -1040,6 +1108,16 @@ if controller and type(controller.step) == "function" then
 			playerController = self
 			local grab = type(self.grab) == "table" and self.grab
 			saferActive = state.saferGrab and grab and (grab.Left or grab.Right) and true or false
+			if drive.on and jobBusy and type(self.input) == "table" then
+				if drive.yaw then
+					self.input.yaw = drive.yaw
+				end
+				self.input.grabLeft = true
+				self.input.grabRight = true
+				self.input.guardLeft = false
+				self.input.guardRight = false
+				self.input.noFighterGrab = false
+			end
 		end
 		if not moveActive then
 			pcall(airStep, self)
@@ -1054,7 +1132,7 @@ if controller and type(controller.step) == "function" then
 	end
 end
 
-local function applyUpgrade(char, name)
+function applyUpgrade(char, name)
 	local value = char:GetAttribute(name)
 	if value == nil then
 		upgradeBase[name] = 1
@@ -1075,7 +1153,7 @@ local function applyUpgrade(char, name)
 	end
 end
 
-local function upgradesOff()
+function upgradesOff()
 	local char = player.Character
 	if char and char.Parent then
 		for _, name in UPGRADE_NAMES do
@@ -1093,19 +1171,19 @@ local function upgradesOff()
 	table.clear(upgradeNil)
 end
 
-local function fireGiveUp()
+function fireGiveUp()
 	local remote = remotes:FindFirstChild("GiveUp")
 	if remote then
 		remote:FireServer()
 	end
 end
 
-local function desired(name)
+function desired(name)
 	if name == "HP_InfiniteStamina" then
 		return state.stamina and true or nil
 	end
 	if name == "HP_NoGrabCooldown" or name == "HP_NoGrabLimit" then
-		return (state.grabCooldown or state.foreverGrab) and true or nil
+		return (state.grabCooldown or state.foreverGrab or jobBusy) and true or nil
 	end
 	if name == "HP_Fly" then
 		return state.fly and true or nil
@@ -1154,11 +1232,11 @@ local function desired(name)
 	return nil
 end
 
-local current = nil
-local connection = nil
-local lastGiveUp = 0
+current = nil
+connection = nil
+lastGiveUp = 0
 
-local function enforce(char)
+function enforce(char)
 	if not char or not char.Parent then
 		return
 	end
@@ -1183,7 +1261,7 @@ local function enforce(char)
 	end
 end
 
-local function autoRespawnTick()
+function autoRespawnTick()
 	if not state.autoRespawn then
 		return
 	end
@@ -1208,7 +1286,7 @@ local function autoRespawnTick()
 	fireGiveUp()
 end
 
-local function releaseAdmin()
+function releaseAdmin()
 	local char = current
 	if not char or not char.Parent then
 		return
@@ -1220,12 +1298,12 @@ local function releaseAdmin()
 	end
 end
 
-local function refresh()
+function refresh()
 	enforce(current)
 	releaseAdmin()
 end
 
-local function watch(char)
+function watch(char)
 	if connection then
 		connection:Disconnect()
 	end
@@ -1249,7 +1327,7 @@ RunService.RenderStepped:Connect(function()
 	enforce(current)
 end)
 
-local function correct(part)
+function correct(part)
 	local up = part.CFrame.UpVector
 	if up.Y >= TILT_LIMIT then
 		return
@@ -1305,17 +1383,24 @@ if hookmetamethod and getnamecallmethod then
 		local old
 		old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
 			if getnamecallmethod() == "FireServer" then
-				local hitScale = (saferActive or armHitting) and 1 or tune.hit
-				local slamScale = saferActive and 1 or tune.slam
-				if changed(hitScale, 1) and self == hitRemote then
-					local part, target, velocity = ...
+				if self == hitRemote then
+					local part, target, velocity, info = ...
 					if typeof(velocity) == "Vector3" then
-						return old(self, part, target, velocity * hitScale)
+						local scale = (saferActive or armHitting) and 1 or tune.hit
+						if not saferActive and changed(tune.weaponHit, 1) and isWeaponPart(part) then
+							scale = scale * tune.weaponHit
+						end
+						if changed(scale, 1) then
+							return old(self, part, target, velocity * scale, info)
+						end
 					end
-				elseif changed(slamScale, 1) and self == slamRemote then
-					local part, impulse, position = ...
-					if type(impulse) == "number" then
-						return old(self, part, impulse * slamScale, position)
+				elseif self == slamRemote then
+					local slamScale = saferActive and 1 or tune.slam
+					if changed(slamScale, 1) then
+						local part, impulse, position = ...
+						if type(impulse) == "number" then
+							return old(self, part, impulse * slamScale, position)
+						end
 					end
 				elseif state.unbreakable and self == bodyHitRemote then
 					return
@@ -1326,9 +1411,9 @@ if hookmetamethod and getnamecallmethod then
 	end)
 end
 
-local suspended = nil
+suspended = nil
 
-local function suspendMoveStates()
+function suspendMoveStates()
 	if suspended then
 		return
 	end
@@ -1344,7 +1429,7 @@ local function suspendMoveStates()
 	end
 end
 
-local function resumeMoveStates()
+function resumeMoveStates()
 	local previous = suspended
 	if not previous then
 		return
@@ -1358,7 +1443,7 @@ local function resumeMoveStates()
 	end
 end
 
-local function legPose(self, side, pitch, knee, roll, torqueMult)
+function legPose(self, side, pitch, knee, roll, torqueMult)
 	local hip = self.drives[side .. "Hip"]
 	local kneeDrive = self.drives[side .. "Knee"]
 	local ankle = self.drives[side .. "Ankle"]
@@ -1376,7 +1461,7 @@ local function legPose(self, side, pitch, knee, roll, torqueMult)
 	end
 end
 
-local function leanUpright(self, yaw, pitch)
+function leanUpright(self, yaw, pitch)
 	local torso = self.parts.LowerTorso
 	local target = CFrame.Angles(0, yaw, 0) * CFrame.Angles(pitch, 0, 0)
 	local axis, angle = (target * torso.CFrame.Rotation:Inverse()):ToAxisAngle()
@@ -1388,7 +1473,7 @@ local function leanUpright(self, yaw, pitch)
 	self.upright.AngularVelocity = axis * math.clamp(angle * gain, -limit, limit)
 end
 
-local function runSpinKick()
+function runSpinKick()
 	if moveActive or not controller or type(controller.step) ~= "function" then
 		return
 	end
@@ -1587,7 +1672,7 @@ local function runSpinKick()
 	end)
 end
 
-local function runDropkick()
+function runDropkick()
 	if moveActive or not controller or type(controller.step) ~= "function" then
 		return
 	end
@@ -1705,7 +1790,7 @@ local function runDropkick()
 	task.delay(FLIGHT + 1, finish)
 end
 
-local function runHeadbutt()
+function runHeadbutt()
 	if moveActive or not controller or type(controller.step) ~= "function" then
 		return
 	end
@@ -1885,13 +1970,13 @@ local function runHeadbutt()
 	task.delay(total + 1, finish)
 end
 
-local MOVES = {
+MOVES = {
 	{ name = "Spin Kick", run = runSpinKick },
 	{ name = "Dropkick", run = runDropkick },
 	{ name = "Headbutt", run = runHeadbutt },
 }
 
-local shortcutGui = Instance.new("ScreenGui")
+shortcutGui = Instance.new("ScreenGui")
 shortcutGui.Name = "MichalychShortcuts"
 shortcutGui.ResetOnSpawn = false
 shortcutGui.IgnoreGuiInset = true
@@ -1906,7 +1991,7 @@ if not shortcutGui.Parent then
 	end)
 end
 
-local function createShortcut(name, action, index)
+function createShortcut(name, action, index)
 	local button = Instance.new("TextButton")
 	button.Name = name
 	button.Size = UDim2.fromOffset(104, 42)
@@ -1990,30 +2075,30 @@ local function createShortcut(name, action, index)
 	return button
 end
 
-local function setLocked(element, locked)
+function setLocked(element, locked)
 	pcall(function()
 		if locked then
-			element:Lock()
+			element:Unlock()
 		else
 			element:Unlock()
 		end
 	end)
 end
 
-local controls = {}
-local controlOrder = {}
-local loading = false
+controls = {}
+controlOrder = {}
+loading = false
 
-local flyButton = nil
-local flySlider = nil
+flyButton = nil
+flySlider = nil
 
-local function updateFlyButton()
+function updateFlyButton()
 	if flyButton then
 		flyButton.Text = state.fly and "Fly: ON" or "Fly: OFF"
 	end
 end
 
-local function setFly(value)
+function setFly(value)
 	local entry = controls.fly
 	if not entry or entry.value == value then
 		return
@@ -2027,7 +2112,7 @@ local function setFly(value)
 	pcall(entry.apply, value)
 end
 
-local function addToggle(container, id, title, desc, apply)
+function addToggle(container, id, title, desc, apply)
 	local entry = { kind = "toggle", type = "boolean", value = false, apply = apply }
 	entry.element = container:Toggle({
 		Title = title,
@@ -2045,14 +2130,14 @@ local function addToggle(container, id, title, desc, apply)
 	return entry.element
 end
 
-local function addSlider(container, id, props, apply)
+function addSlider(container, id, props, apply)
 	local entry = { kind = "slider", type = "number", value = props.Default, apply = apply }
 	entry.element = container:Slider({
 		Title = props.Title,
 		Desc = props.Desc,
 		Step = props.Step,
 		Value = { Min = props.Min, Max = props.Max, Default = props.Default },
-		Locked = props.Locked,
+		Locked = false,
 		Callback = function(value)
 			entry.value = value
 			if not loading then
@@ -2065,14 +2150,14 @@ local function addSlider(container, id, props, apply)
 	return entry.element
 end
 
-local function addDropdown(container, id, props, apply)
+function addDropdown(container, id, props, apply)
 	local entry = { kind = "dropdown", type = "string", value = props.Default, apply = apply }
 	entry.element = container:Dropdown({
 		Title = props.Title,
 		Desc = props.Desc,
 		Values = props.Values,
 		Value = props.Default,
-		Locked = props.Locked,
+		Locked = false,
 		Callback = function(selected)
 			local name = type(selected) == "table" and selected.Title or selected
 			if type(name) ~= "string" then
@@ -2089,7 +2174,7 @@ local function addDropdown(container, id, props, apply)
 	return entry.element
 end
 
-local function addTune(tab, title, desc, key, min, max, step, onChange)
+function addTune(tab, title, desc, key, min, max, step, onChange)
 	return addSlider(tab, "tune_" .. key, {
 		Title = title,
 		Desc = desc,
@@ -2105,7 +2190,7 @@ local function addTune(tab, title, desc, key, min, max, step, onChange)
 	end)
 end
 
-local function addTuneToggle(tab, title, desc, key, onChange)
+function addTuneToggle(tab, title, desc, key, onChange)
 	return addToggle(tab, "tune_" .. key, title, desc, function(value)
 		tune[key] = value and 1 or 0
 		if onChange then
@@ -2114,48 +2199,53 @@ local function addTuneToggle(tab, title, desc, key, onChange)
 	end)
 end
 
-local Window = WindUI:CreateWindow({
+Window = WindUI:CreateWindow({
 	Title = "MichalychHub",
 	Icon = "swords",
 	Folder = "MichalychHub",
 })
 
-local PlayerTab = Window:Tab({
+PlayerTab = Window:Tab({
 	Title = "Player",
 	Icon = "user",
 })
 
-local PlayersTab = Window:Tab({
+PlayersTab = Window:Tab({
 	Title = "Players",
 	Icon = "crosshair",
 })
 
-local MovementTab = Window:Tab({
+MovementTab = Window:Tab({
 	Title = "Movement",
 	Icon = "footprints",
 })
 
-local CombatTab = Window:Tab({
+CombatTab = Window:Tab({
 	Title = "Combat",
 	Icon = "swords",
 })
 
-local GrabTab = Window:Tab({
+GrabTab = Window:Tab({
 	Title = "Grab",
 	Icon = "hand",
 })
 
-local FunTab = Window:Tab({
+FunTab = Window:Tab({
 	Title = "Fun",
 	Icon = "sparkles",
 })
 
-local ShortcutsTab = Window:Tab({
+GameTab = Window:Tab({
+	Title = "Game",
+	Icon = "map",
+})
+
+ShortcutsTab = Window:Tab({
 	Title = "Shortcuts",
 	Icon = "mouse-pointer-click",
 })
 
-local UpgradesTab = Window:Tab({
+UpgradesTab = Window:Tab({
 	Title = "Upgrades",
 	Icon = "zap",
 })
@@ -2164,17 +2254,17 @@ pcall(function()
 	Window:Divider()
 end)
 
-local ThemesTab = Window:Tab({
+ThemesTab = Window:Tab({
 	Title = "Themes",
 	Icon = "palette",
 })
 
-local CreditsTab = Window:Tab({
+CreditsTab = Window:Tab({
 	Title = "Credits",
 	Icon = "users",
 })
 
-local ConfigTab = Window:Tab({
+ConfigTab = Window:Tab({
 	Title = "Config",
 	Icon = "settings",
 })
@@ -2234,7 +2324,7 @@ flySlider = addSlider(PlayerTab, "fly_speed", {
 	Min = 10,
 	Max = 300,
 	Default = 45,
-	Locked = true,
+	Locked = false,
 }, function(value)
 	tune.flySpeed = value
 	if state.fly then
@@ -2289,7 +2379,7 @@ end)
 addTune(CombatTab, "Hit Strength", "Punch strength multiplier, minimum is default", "hit", 1, 300, 0.5)
 addTune(CombatTab, "Slam Strength", "Slam strength multiplier, minimum is default", "slam", 1, 300, 0.5)
 
-local kickForceSlider = nil
+kickForceSlider = nil
 
 addToggle(CombatTab, "kickForce", "Kick Force", "Unlocks the Force slider and boosts your kick", function(value)
 	state.kickForce = value
@@ -2306,14 +2396,14 @@ kickForceSlider = addSlider(CombatTab, "kick_force", {
 	Min = 10,
 	Max = 300,
 	Default = 90,
-	Locked = true,
+	Locked = false,
 }, function(value)
 	tune.kickForce = value
 end)
 
 setLocked(kickForceSlider, true)
 
-local auraElements = {}
+auraElements = {}
 
 addToggle(CombatTab, "killAura", "Kill Aura", "Automatically attacks nearby enemies", function(value)
 	state.killAura = value
@@ -2334,7 +2424,7 @@ table.insert(auraElements, addSlider(CombatTab, "aura_range", {
 	Min = 3,
 	Max = 30,
 	Default = 10.5,
-	Locked = true,
+	Locked = false,
 }, function(value)
 	aura.range = value
 end))
@@ -2346,7 +2436,7 @@ table.insert(auraElements, addSlider(CombatTab, "aura_cooldown", {
 	Min = 0.05,
 	Max = 1,
 	Default = 0.13,
-	Locked = true,
+	Locked = false,
 }, function(value)
 	aura.cooldown = value
 end))
@@ -2356,7 +2446,7 @@ table.insert(auraElements, addDropdown(CombatTab, "aura_part", {
 	Desc = "Body part the aura hits first",
 	Values = { "Head", "UpperTorso", "LowerTorso" },
 	Default = "Head",
-	Locked = true,
+	Locked = false,
 }, function(value)
 	aura.part = value
 end))
@@ -2412,7 +2502,7 @@ for _, move in MOVES do
 	})
 end
 
-local shortcutButtons = {}
+shortcutButtons = {}
 
 for index, move in MOVES do
 	local button = createShortcut(move.name, move.run, index)
@@ -2432,10 +2522,10 @@ addToggle(ShortcutsTab, "shortcut_fly", "Fly", "Draggable button on screen, show
 	flyButton.Visible = value
 end)
 
-local energySlider = nil
-local speedSlider = nil
-local jumpSlider = nil
-local grabCooldownSlider = nil
+energySlider = nil
+speedSlider = nil
+jumpSlider = nil
+grabCooldownSlider = nil
 
 addToggle(UpgradesTab, "upgrades", "Change Upgrades", "Multiplies your purchased upgrades", function(value)
 	state.upgrades = value
@@ -2457,7 +2547,7 @@ energySlider = addSlider(UpgradesTab, "upgrade_energy", {
 	Min = 1,
 	Max = 10,
 	Default = 2,
-	Locked = true,
+	Locked = false,
 }, function(value)
 	upgradeMult.HP_UpgradeEnergy = value
 	if state.upgrades then
@@ -2472,7 +2562,7 @@ speedSlider = addSlider(UpgradesTab, "upgrade_speed", {
 	Min = 1,
 	Max = 5,
 	Default = 2,
-	Locked = true,
+	Locked = false,
 }, function(value)
 	upgradeMult.HP_UpgradeSpeed = value
 	if state.upgrades then
@@ -2487,7 +2577,7 @@ jumpSlider = addSlider(UpgradesTab, "upgrade_jump", {
 	Min = 1,
 	Max = 5,
 	Default = 2,
-	Locked = true,
+	Locked = false,
 }, function(value)
 	upgradeMult.HP_UpgradeJump = value
 	if state.upgrades then
@@ -2502,7 +2592,7 @@ grabCooldownSlider = addSlider(UpgradesTab, "upgrade_grabcooldown", {
 	Min = 0.1,
 	Max = 1,
 	Default = 0.5,
-	Locked = true,
+	Locked = false,
 }, function(value)
 	upgradeMult.HP_UpgradeGrabCooldown = value
 	if state.upgrades then
@@ -2515,13 +2605,13 @@ setLocked(speedSlider, true)
 setLocked(jumpSlider, true)
 setLocked(grabCooldownSlider, true)
 
-local themeNames = {}
+themeNames = {}
 for name in pairs(WindUI:GetThemes()) do
 	table.insert(themeNames, name)
 end
 table.sort(themeNames)
 
-local themeDropdown = ThemesTab:Dropdown({
+themeDropdown = ThemesTab:Dropdown({
 	Title = "Theme",
 	Desc = "Switch WindUI theme",
 	Values = themeNames,
@@ -2534,7 +2624,7 @@ local themeDropdown = ThemesTab:Dropdown({
 	end,
 })
 
-local function fetchProfile(userId)
+function fetchProfile(userId)
 	local displayName = nil
 	local userName = nil
 	pcall(function()
@@ -2553,7 +2643,7 @@ local function fetchProfile(userId)
 	return displayName or userName or tostring(userId), userName or tostring(userId)
 end
 
-local function fetchAvatar(userId)
+function fetchAvatar(userId)
 	local asset = nil
 	pcall(function()
 		local body = game:HttpGet("https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=" .. userId .. "&size=420x420&format=Png&isCircular=false")
@@ -2583,7 +2673,7 @@ task.spawn(function()
 	})
 end)
 
-local function notify(title, content)
+function notify(title, content)
 	pcall(function()
 		WindUI:Notify({
 			Title = title,
@@ -2593,37 +2683,38 @@ local function notify(title, content)
 	end)
 end
 
-local KILL_UP = 55
-local KILL_DOWN = -140
-local KILL_LIMIT = 30
-local BRING_HEIGHT = 80
-local BRING_RISE = 25
-local BRING_SPEED = 30
-local BRING_LOWER = 15
-local GRAB_TRIES = 5
-local GRAB_CHECK = 1.5
-local HOLD_GRACE = 1
+KILL_UP = 55
+KILL_DOWN = -140
+KILL_LIMIT = 30
+BRING_HEIGHT = 80
+BRING_RISE = 25
+BRING_SPEED = 30
+BRING_LOWER = 15
+GRAB_TRIES = 5
+GRAB_CHECK = 1.5
+GRAB_NATIVE_TIME = 2.5
+HOLD_GRACE = 1
 
-local grabRemote = remotes:FindFirstChild("Grab")
-local grabCounter = 100
-local selectedTargets = { "All" }
-local applyingSelection = false
-local bringActive = false
-local jobId = 0
-local loopActive = false
-local freezeActive = false
-local freezeToggle = nil
-local loopToggle = nil
-local friendCache = {}
-local playerDropdown = nil
-local labelToName = {}
-local nameToLabel = {}
+grabRemote = remotes:FindFirstChild("Grab")
+grabCounter = 100
+selectedTargets = { "All" }
+applyingSelection = false
+bringActive = false
+jobId = 0
+loopActive = false
+freezeActive = false
+freezeToggle = nil
+loopToggle = nil
+friendCache = {}
+playerDropdown = nil
+labelToName = {}
+nameToLabel = {}
 
-local function isCurrent(token)
+function isCurrent(token)
 	return token == jobId
 end
 
-local function aliveChar(char)
+function aliveChar(char)
 	if not char or not char.Parent then
 		return false
 	end
@@ -2637,15 +2728,15 @@ local function aliveChar(char)
 	return char:FindFirstChild("UpperTorso") ~= nil
 end
 
-local function targetValid(plr, char)
+function targetValid(plr, char)
 	return char ~= nil and plr.Parent == Players and plr.Character == char and aliveChar(char)
 end
 
-local function relatedToTarget(value, target)
+function relatedToTarget(value, target)
 	return typeof(value) == "Instance" and (value == target or value:IsDescendantOf(target))
 end
 
-local function controllerHeld(target)
+function controllerHeld(target)
 	local self = playerController
 	if type(self) ~= "table" or type(self.grab) ~= "table" or self.char ~= player.Character then
 		return false
@@ -2663,7 +2754,7 @@ local function controllerHeld(target)
 	return false
 end
 
-local function gripHeld(target)
+function gripHeld(target)
 	local char = player.Character
 	local torso = target and target:FindFirstChild("UpperTorso")
 	if not char or not torso then
@@ -2682,7 +2773,7 @@ local function gripHeld(target)
 	return false
 end
 
-local function isHeld(target)
+function isHeld(target)
 	if controllerHeld(target) or gripHeld(target) then
 		return true
 	end
@@ -2693,7 +2784,7 @@ local function isHeld(target)
 	return false
 end
 
-local function holdWatcher(target)
+function holdWatcher(target)
 	local lostSince = nil
 	return function()
 		if isHeld(target) then
@@ -2705,11 +2796,11 @@ local function holdWatcher(target)
 	end
 end
 
-local function isMulti()
+function isMulti()
 	return selectedTargets[1] == "All" or selectedTargets[1] == "Nonfriends"
 end
 
-local function isFriend(plr)
+function isFriend(plr)
 	local cached = friendCache[plr.UserId]
 	if cached == nil then
 		local ok, result = pcall(function()
@@ -2721,7 +2812,7 @@ local function isFriend(plr)
 	return cached
 end
 
-local function findPlayer(name)
+function findPlayer(name)
 	local plr = Players:FindFirstChild(name)
 	if plr and plr:IsA("Player") and plr ~= player then
 		return plr
@@ -2729,7 +2820,7 @@ local function findPlayer(name)
 	return nil
 end
 
-local function gatherTargets()
+function gatherTargets()
 	local list = {}
 	if isMulti() then
 		local mode = selectedTargets[1]
@@ -2749,7 +2840,9 @@ local function gatherTargets()
 	return list
 end
 
-local function releaseGrab()
+function releaseGrab()
+	drive.on = false
+	drive.yaw = nil
 	if not grabRemote then
 		grabRemote = remotes:FindFirstChild("Grab")
 	end
@@ -2759,12 +2852,28 @@ local function releaseGrab()
 	end
 end
 
-local function grabSide(side, hand, torso)
+function grabSide(side, hand, torso)
 	grabCounter += 1
 	grabRemote:FireServer(side, hand, torso, torso.Position, grabCounter)
 end
 
-local function setControl(id, value)
+function settle(char)
+	for _, part in char:GetDescendants() do
+		if part:IsA("BasePart") then
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
+end
+
+function placeBehind(char, torso)
+	local back = torso.CFrame.LookVector * -2.2
+	local position = Vector3.new(torso.Position.X + back.X, torso.Position.Y, torso.Position.Z + back.Z)
+	char:PivotTo(CFrame.lookAt(position, Vector3.new(torso.Position.X, position.Y, torso.Position.Z)))
+	return position
+end
+
+function setControl(id, value)
 	local entry = controls[id]
 	if not entry or entry.value == value then
 		return
@@ -2778,7 +2887,7 @@ local function setControl(id, value)
 	pcall(entry.apply, value)
 end
 
-local GRAB_RESET = {
+GRAB_RESET = {
 	{ "tune_armG", 1 },
 	{ "tune_liftStrength", 1 },
 	{ "tune_maxStrength", 1 },
@@ -2799,18 +2908,19 @@ local GRAB_RESET = {
 	{ "tune_slip", false },
 }
 
-local ACTION_CONTROLS = {
+ACTION_CONTROLS = {
 	"unbreakable",
 	"knockout",
 	"noKnockback",
 	"tune_hit",
 	"tune_slam",
+	"tune_weaponHit",
 	"noSlowdown",
 }
 
-local savedControls = nil
+savedControls = nil
 
-local function snapshotControls()
+function snapshotControls()
 	if savedControls then
 		return
 	end
@@ -2829,7 +2939,7 @@ local function snapshotControls()
 	end
 end
 
-local function restoreControls()
+function restoreControls()
 	local snapshot = savedControls
 	if not snapshot then
 		return
@@ -2840,13 +2950,14 @@ local function restoreControls()
 	end
 end
 
-local function prepareAction()
+function prepareAction()
 	snapshotControls()
 	setControl("unbreakable", true)
 	setControl("knockout", true)
 	setControl("noKnockback", true)
 	setControl("tune_hit", 1)
 	setControl("tune_slam", 1)
+	setControl("tune_weaponHit", 1)
 	for _, pair in GRAB_RESET do
 		setControl(pair[1], pair[2])
 	end
@@ -2855,24 +2966,19 @@ local function prepareAction()
 	rebuildConfig()
 end
 
-local homeCF = nil
+homeCF = nil
 
-local function goHome()
+function goHome()
 	local cf = homeCF
 	homeCF = nil
 	local char = player.Character
 	if cf and char and char.Parent then
 		char:PivotTo(cf)
-		for _, part in char:GetDescendants() do
-			if part:IsA("BasePart") then
-				part.AssemblyLinearVelocity = Vector3.zero
-				part.AssemblyAngularVelocity = Vector3.zero
-			end
-		end
+		settle(char)
 	end
 end
 
-local function startJob(runner, returnHome)
+function startJob(runner, returnHome)
 	jobId += 1
 	local token = jobId
 	local startChar = player.Character
@@ -2893,7 +2999,7 @@ local function startJob(runner, returnHome)
 	end)
 end
 
-local function stopJob()
+function stopJob()
 	jobId += 1
 	jobBusy = false
 	releaseGrab()
@@ -2903,54 +3009,97 @@ local function stopJob()
 	rebuildConfig()
 end
 
-local function waitLocal(token)
+function waitLocal(token)
 	while isCurrent(token) and not aliveChar(player.Character) do
 		task.wait(0.2)
 	end
 	return isCurrent(token)
 end
 
-local function latch(token, plr)
+function nativeGrab(token, plr, target)
+	drive.on = true
+	local deadline = os.clock() + GRAB_NATIVE_TIME
+	while isCurrent(token) and os.clock() < deadline do
+		local char = player.Character
+		if not aliveChar(char) or not targetValid(plr, target) then
+			break
+		end
+		local torso = target:FindFirstChild("UpperTorso")
+		if not torso then
+			break
+		end
+		local position = placeBehind(char, torso)
+		drive.yaw = math.atan2(-(torso.Position.X - position.X), -(torso.Position.Z - position.Z))
+		settle(char)
+		RunService.Heartbeat:Wait()
+		if controllerHeld(target) then
+			task.wait(0.15)
+			if isCurrent(token) and controllerHeld(target) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function directGrab(token, plr, target)
+	drive.on = false
+	drive.yaw = nil
+	if not grabRemote then
+		grabRemote = remotes:FindFirstChild("Grab")
+	end
+	local char = player.Character
+	local torso = target:FindFirstChild("UpperTorso")
+	local left = char and char:FindFirstChild("LeftHand")
+	local right = char and char:FindFirstChild("RightHand")
+	if not grabRemote or not torso or not left or not right then
+		return false
+	end
+	placeBehind(char, torso)
+	task.wait(0.15)
+	if not isCurrent(token) or not targetValid(plr, target) then
+		return false
+	end
+	grabSide("Left", left, torso)
+	grabSide("Right", right, torso)
+	local t0 = os.clock()
+	while isCurrent(token) and os.clock() - t0 < GRAB_CHECK do
+		if isHeld(target) then
+			task.wait(0.2)
+			return isCurrent(token) and isHeld(target) and targetValid(plr, target)
+		end
+		task.wait(0.05)
+	end
+	return false
+end
+
+function latch(token, plr)
 	for _ = 1, GRAB_TRIES do
 		if not waitLocal(token) then
 			return nil
 		end
-		local char = player.Character
 		local target = plr.Character
-		if not targetValid(plr, target) or not grabRemote then
-			return nil
-		end
-		local torso = target.UpperTorso
-		if isHeld(target) then
-			return char, target
-		end
-		char:PivotTo(torso.CFrame * CFrame.new(0, 0, 1.5))
-		task.wait(0.15)
-		if not isCurrent(token) then
-			return nil
-		end
 		if not targetValid(plr, target) then
 			return nil
 		end
-		local left = char:FindFirstChild("LeftHand")
-		local right = char:FindFirstChild("RightHand")
-		if left and right then
-			grabSide("Left", left, torso)
-			grabSide("Right", right, torso)
-			local t0 = os.clock()
-			while isCurrent(token) and os.clock() - t0 < GRAB_CHECK do
-				if isHeld(target) then
-					task.wait(0.2)
-					if not isCurrent(token) then
-						return nil
-					end
-					if isHeld(target) and targetValid(plr, target) then
-						return char, target
-					end
-					break
-				end
-				task.wait(0.05)
-			end
+		if isHeld(target) and controllerHeld(target) then
+			drive.on = true
+			return player.Character, target
+		end
+		player:SetAttribute("HP_GrabUnlocked", true)
+		if nativeGrab(token, plr, target) then
+			return player.Character, target
+		end
+		if not isCurrent(token) then
+			return nil
+		end
+		releaseGrab()
+		task.wait(0.1)
+		if not targetValid(plr, plr.Character) then
+			return nil
+		end
+		if directGrab(token, plr, plr.Character) then
+			return player.Character, plr.Character
 		end
 		if not isCurrent(token) then
 			return nil
@@ -2961,7 +3110,7 @@ local function latch(token, plr)
 	return nil
 end
 
-local function killTarget(token, plr, limit)
+function killTarget(token, plr, limit)
 	local started = os.clock()
 	while isCurrent(token) and os.clock() - started < limit do
 		local target = plr.Character
@@ -2977,19 +3126,14 @@ local function killTarget(token, plr, limit)
 		if char and torso and type(ctrl) == "table" and type(ctrl.opts) == "table" and type(ctrl.opts.onHit) == "function" and type(ctrl.parts) == "table" then
 			local position = (torso.CFrame * CFrame.new(0, 0, 2.5)).Position
 			char:PivotTo(CFrame.lookAt(position, Vector3.new(torso.Position.X, position.Y, torso.Position.Z)))
-			for _, part in char:GetDescendants() do
-				if part:IsA("BasePart") then
-					part.AssemblyLinearVelocity = Vector3.zero
-					part.AssemblyAngularVelocity = Vector3.zero
-				end
-			end
+			settle(char)
 			pcall(strikeModel, ctrl, target, getHands(ctrl), os.clock(), KILL_COOLDOWN, auraHitSpeed())
 		end
 		RunService.Heartbeat:Wait()
 	end
 end
 
-local function killPass(token)
+function killPass(token)
 	local attempted = false
 	local targets = gatherTargets()
 	local limit = (isMulti() or #targets > 1) and KILL_LIMIT or math.huge
@@ -3005,7 +3149,7 @@ local function killPass(token)
 	return attempted
 end
 
-local function bringTarget(token, plr)
+function bringTarget(token, plr)
 	if not waitLocal(token) then
 		return
 	end
@@ -3043,12 +3187,7 @@ local function bringTarget(token, plr)
 						break
 					end
 					char:PivotTo(CFrame.new(fromPos:Lerp(toPos, smooth(alpha))) * rotation)
-					for _, part in char:GetDescendants() do
-						if part:IsA("BasePart") then
-							part.AssemblyLinearVelocity = Vector3.zero
-							part.AssemblyAngularVelocity = Vector3.zero
-						end
-					end
+					settle(char)
 					RunService.Heartbeat:Wait()
 				end
 				return active()
@@ -3071,9 +3210,9 @@ local function bringTarget(token, plr)
 	end
 end
 
-local FREEZE_HEIGHT = 40
+FREEZE_HEIGHT = 40
 
-local function freezeTarget(token, plr)
+function freezeTarget(token, plr)
 	while isCurrent(token) and plr.Parent == Players do
 		if not waitLocal(token) then
 			return
@@ -3099,12 +3238,7 @@ local function freezeTarget(token, plr)
 				end
 				local function place(position)
 					char:PivotTo(CFrame.new(position) * rotation)
-					for _, part in char:GetDescendants() do
-						if part:IsA("BasePart") then
-							part.AssemblyLinearVelocity = Vector3.zero
-							part.AssemblyAngularVelocity = Vector3.zero
-						end
-					end
+					settle(char)
 				end
 				local duration = FREEZE_HEIGHT / BRING_RISE
 				local t0 = os.clock()
@@ -3132,7 +3266,7 @@ local function freezeTarget(token, plr)
 	end
 end
 
-local function listTargets(action)
+function listTargets(action)
 	if isMulti() then
 		notify("Error", action .. " does not work with All or Nonfriends")
 		return nil
@@ -3145,7 +3279,7 @@ local function listTargets(action)
 	return list
 end
 
-local function singleTarget(action)
+function singleTarget(action)
 	local list = listTargets(action)
 	if not list then
 		return nil
@@ -3157,7 +3291,7 @@ local function singleTarget(action)
 	return list[1]
 end
 
-local function playerValues(excluded)
+function playerValues(excluded)
 	table.clear(labelToName)
 	table.clear(nameToLabel)
 	local entries = {}
@@ -3189,7 +3323,7 @@ local function playerValues(excluded)
 	return values
 end
 
-local function selectedLabels()
+function selectedLabels()
 	local labels = {}
 	for _, name in selectedTargets do
 		if nameToLabel[name] then
@@ -3199,7 +3333,7 @@ local function selectedLabels()
 	return labels
 end
 
-local function applySelection()
+function applySelection()
 	applyingSelection = true
 	pcall(function()
 		playerDropdown:Select(selectedLabels())
@@ -3207,7 +3341,7 @@ local function applySelection()
 	applyingSelection = false
 end
 
-local function refreshPlayers(excluded)
+function refreshPlayers(excluded)
 	if not playerDropdown then
 		return
 	end
@@ -3230,7 +3364,7 @@ local function refreshPlayers(excluded)
 	applySelection()
 end
 
-local function normalizeTargets(names)
+function normalizeTargets(names)
 	local previous = {}
 	for _, name in selectedTargets do
 		previous[name] = true
@@ -3443,7 +3577,144 @@ PlayersTab:Button({
 	end,
 })
 
-local function saveConfig()
+addTune(CombatTab, "Weapon Hit Strength", "Strength multiplier for hits made with weapons, minimum is default", "weaponHit", 1, 300, 0.5)
+
+mapVote = ReplicatedStorage:FindFirstChild("MapVote") or ReplicatedStorage:WaitForChild("MapVote", 10)
+voter = mapVote and mapVote:FindFirstChild("Voter")
+voteLabelToKey = {}
+voteLabel = nil
+voteDropdown = nil
+voteSession = nil
+voteValuesKey = ""
+
+function voteMapValues()
+	table.clear(voteLabelToKey)
+	local values = {}
+	local raw = mapVote and mapVote:GetAttribute("Cartes")
+	if type(raw) == "string" then
+		for key in string.gmatch(raw, "[^,]+") do
+			local label = mapVote:GetAttribute("Label_" .. key) or string.upper(key)
+			if voteLabelToKey[label] then
+				label = label .. " (" .. key .. ")"
+			end
+			voteLabelToKey[label] = key
+			table.insert(values, label)
+		end
+	end
+	if #values == 0 then
+		values = { "No maps yet" }
+	end
+	return values
+end
+
+function currentVoteKey()
+	local key = voteLabel and voteLabelToKey[voteLabel]
+	if key then
+		return key
+	end
+	return nil
+end
+
+function doVote(force)
+	if not state.autoVote or not mapVote or not voter then
+		return
+	end
+	local phase = mapVote:GetAttribute("Phase")
+	if phase ~= "Choix" and phase ~= "Vote" then
+		voteSession = nil
+		return
+	end
+	local key = currentVoteKey()
+	if not key then
+		return
+	end
+	local raw = mapVote:GetAttribute("Cartes")
+	if type(raw) ~= "string" or not string.find("," .. raw .. ",", "," .. key .. ",", 1, true) then
+		return
+	end
+	local session = tostring(phase) .. "|" .. tostring(mapVote:GetAttribute("Fin"))
+	if voteSession == session and not force then
+		return
+	end
+	voteSession = session
+	task.spawn(function()
+		task.wait(0.4)
+		pcall(function()
+			voter:FireServer(key)
+		end)
+		task.wait(1.5)
+		local nowPhase = mapVote:GetAttribute("Phase")
+		if state.autoVote and (nowPhase == "Choix" or nowPhase == "Vote") then
+			pcall(function()
+				voter:FireServer(key)
+			end)
+		end
+	end)
+end
+
+initialVoteValues = voteMapValues()
+voteLabel = initialVoteValues[1]
+
+voteDropdown = addDropdown(GameTab, "vote_map", {
+	Title = "Map to Vote For",
+	Desc = "Map that Auto Vote picks in the voting window",
+	Values = initialVoteValues,
+	Default = initialVoteValues[1],
+}, function(value)
+	voteLabel = value
+	voteSession = nil
+	doVote(false)
+end)
+
+addToggle(GameTab, "autoVote", "Auto Vote", "Automatically votes for the chosen map when the vote window appears", function(value)
+	state.autoVote = value
+	voteSession = nil
+	if value then
+		doVote(true)
+	end
+end)
+
+function refreshVoteDropdown()
+	local values = voteMapValues()
+	local key = table.concat(values, "|")
+	if key == voteValuesKey then
+		return
+	end
+	voteValuesKey = key
+	if not voteLabelToKey[voteLabel or ""] then
+		voteLabel = values[1]
+	end
+	pcall(function()
+		voteDropdown:Refresh(values)
+	end)
+	pcall(function()
+		voteDropdown:Select(voteLabel)
+	end)
+	if controls.vote_map then
+		controls.vote_map.value = voteLabel
+	end
+end
+
+voteValuesKey = table.concat(initialVoteValues, "|")
+
+if mapVote then
+	mapVote.AttributeChanged:Connect(function(name)
+		if name == "Cartes" or string.sub(name, 1, 6) == "Label_" then
+			pcall(refreshVoteDropdown)
+		end
+		if name == "Phase" or name == "Cartes" or name == "Fin" then
+			doVote(false)
+		end
+	end)
+	task.spawn(function()
+		while true do
+			task.wait(3)
+			pcall(doVote, false)
+		end
+	end)
+end
+
+function saveConfig()
 	local values = {}
 	for _, id in controlOrder do
 		values[id] = controls[id].value
@@ -3470,7 +3741,7 @@ local function saveConfig()
 	end
 end
 
-local function clearConfig()
+function clearConfig()
 	local ok = pcall(function()
 		if isfile(CONFIG_FILE) then
 			delfile(CONFIG_FILE)
@@ -3483,7 +3754,7 @@ local function clearConfig()
 	end
 end
 
-local function loadConfig()
+function loadConfig()
 	local okExists, exists = pcall(isfile, CONFIG_FILE)
 	if not okExists or not exists then
 		return
